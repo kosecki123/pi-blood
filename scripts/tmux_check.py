@@ -8,6 +8,7 @@ import tempfile
 import time
 
 root=Path(__file__).resolve().parents[1]
+binary=Path(os.environ.get("PI_BLOOD_TEST_BINARY",root/"bin/pi-blood")).resolve()
 address="pi-blood-test-"+str(os.getpid())
 frames={}
 
@@ -40,7 +41,7 @@ def screen(label,*terms):
 def run(tmp,mode,case):
     env=["env","PI_BLOOD_HOME="+str(tmp/"state"),"CASE="+case,
          "PATH="+str(root/"tests")+":"+os.environ["PATH"]]
-    cmd=shlex.join(env+[str(root/"bin/pi-blood"),"--tui-mode",mode,"--no-session"])
+    cmd=shlex.join(env+[str(binary),"--tui-mode",mode,"--no-session"])
     command='before=$(stty -g); '+cmd+'; test "$(stty -g)" = "$before" && echo restored; /bin/sh -i'
     label=mode+"-"+case+"-"
     tmux("new-session","-d","-s","demo","-x","92","-y","25","-c",str(tmp),command)

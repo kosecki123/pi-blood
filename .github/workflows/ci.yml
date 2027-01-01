@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Build and test (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+
+      - name: Build, lint, test and package the committed source
+        run: make dist
+
+      - name: Check the downloads and install from the ZIP
+        run: |
+          cd dist/v*/
+          shasum -a 256 -c SHA256SUMS
+          unzip -q pi-blood-*-macos-arm64.zip -d "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP"/unpacked/pi-blood-v*/
+          shasum -a 256 -c SHA256SUMS
+          export HOME="$RUNNER_TEMP/installer-home"
+          sh install.sh
+          "$HOME/.local/bin/pi-blood" --version
+          echo "PI_BLOOD_TEST_BINARY=$HOME/.local/bin/pi-blood" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install terminal test dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          if ! command -v tmux >/dev/null; then
+            brew install tmux
+          fi
+          make terminal-deps
+
+      - name: Replay the installed app in xterm.js and tmux
+        run: make terminal-test
+
+      - name: Keep the tested ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/v*/pi-blood-*-macos-arm64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

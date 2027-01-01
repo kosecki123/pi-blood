@@ -1,6 +1,6 @@
 BLOOD ?= .local/blood
 PREFIX ?= $(HOME)/.local
-.PHONY: all bootstrap build dev check test live install terminal-test dist
+.PHONY: all bootstrap build dev check test live install terminal-deps terminal-test dist
 all: build
 
 bootstrap:
@@ -26,7 +26,13 @@ test: dev
 	$(BLOOD) test
 	python3 -m unittest discover -v -s tests
 
-terminal-test: build
+terminal-deps:
+	mkdir -p .local/emulators
+	cp tests/terminal/package.json tests/terminal/package-lock.json .local/emulators/
+	npm ci --prefix .local/emulators --ignore-scripts --no-audit --no-fund
+
+# When testing an installed package, use that executable in both emulators.
+terminal-test: $(if $(PI_BLOOD_TEST_BINARY),,build)
 	python3 scripts/screens.py
 	python3 scripts/tmux_check.py
 

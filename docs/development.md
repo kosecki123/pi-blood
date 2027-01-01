@@ -36,6 +36,14 @@ python3 scripts/reference.py
 python3 scripts/bench.py
 ```
 
-For terminal QA, `npm install --prefix .local/emulators --ignore-scripts @xterm/headless@6.0.0 @xterm/addon-unicode11@0.9.0` sets up the optional replay dependency. With tmux installed, run `make terminal-test`. All test-only dependencies are outside the installed executable.
+For the terminal tests, install tmux and run `make terminal-deps` to install the locked xterm.js packages under `.local/emulators/`. Run `make terminal-test` to build and exercise both terminal modes. To check an existing installation without rebuilding, use `PI_BLOOD_TEST_BINARY="$HOME/.local/bin/pi-blood" make terminal-test`.
+
+## Continuous integration
+
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and manual runs. It uses an Apple Silicon macOS runner, Python 3.15 and Node.js 24. Model calls use the offline fixture. No ChatGPT login or API key is needed.
+
+1. `make dist` builds the committed source in a temporary directory. It checks the pinned Blood compiler, runs the linter and C diagnostics, runs Blood and Python tests, and verifies the binary and license files.
+2. CI checks the release and ZIP checksums, then installs the ZIP into a temporary home. Both terminal suites run against that installed executable.
+3. Successful runs keep the tested ZIP as a private Actions artifact for seven days. [Publishing a release](releasing.md) remains a separate step.
 
 See [the backlog](../BACKLOG.md), [validation notes](validation.md) and [release instructions](releasing.md).
