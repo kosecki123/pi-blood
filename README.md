@@ -4,15 +4,28 @@
 
 Pi Blood is an independent port of [Pi](https://github.com/earendil-works/pi)’s coding workflows. It uses your **ChatGPT account** through the Codex CLI. No API key, Node.js, Python or Blood compiler is needed to run the release.
 
-[Install](#install) · [First session](#first-session) · [Shortcuts](docs/usage.md) · [Pi compatibility](docs/compatibility.md) · [Build from source](docs/development.md) · [Releases](https://github.com/kosecki123/pi-blood/releases)
+[Install](#install) · [Memory use](#memory-use) · [First session](#first-session) · [Shortcuts](docs/usage.md) · [Pi compatibility](docs/compatibility.md) · [Build from source](docs/development.md) · [Releases](https://github.com/kosecki123/pi-blood/releases)
+
+## Memory use
+
+The main reason for porting Pi to Blood was to reduce the memory each terminal session keeps between prompts. On an Apple M2 Pro, Pi Blood used **96% less resident memory** at the first prompt.
+
+| Idle resident memory (RSS) | Pi 1.12.0 | Pi Blood 0.1.0 |
+| --- | ---: | ---: |
+| At the first prompt | 122.84 MiB | **4.77 MiB** |
+| After 10 scripted replies | 151.56 MiB | **5.14 MiB** |
+
+These are medians from seven offline runs per app in a 100 × 30 terminal. During a separate live ChatGPT request, Pi Blood and Codex together reached **125.94 MiB RSS**. One second after the reply, Codex had exited and Pi Blood used **5.33 MiB**.
+
+[See the benchmark method, command-line timings and raw samples](docs/benchmarks.md).
 
 ## Install
 
-The prebuilt download runs on **Apple Silicon Macs with macOS 15 or later**. Use the ZIP if someone sent you a copy. Use the GitHub command if you have access to this private repository.
+The prebuilt download runs on **Apple Silicon Macs with macOS 15 or later**. Choose the ZIP for a standalone installer or use the GitHub CLI.
 
 ### From the ZIP
 
-Unzip `pi-blood-v0.1.0-macos-arm64.zip`. Open Terminal in the extracted folder and run
+Download and extract [pi-blood-v0.1.0-macos-arm64.zip](https://github.com/kosecki123/pi-blood/releases/download/v0.1.0/pi-blood-v0.1.0-macos-arm64.zip). Open Terminal in the extracted folder and run
 
 ```sh
 sh install.sh --with-codex
@@ -94,7 +107,7 @@ Print mode writes the final answer to stdout. JSON mode streams events. For a pe
 
 The Blood process owns the editor, session tree, tool permissions, file operations and event stream. A small C layer handles terminal controls, process groups, file descriptors and image decoding. Each prompt starts an isolated Codex app server for authentication and model access. It exits after the reply. Pi Blood supports ChatGPT accounts only. Pi extensions and external MCP servers are outside this release.
 
-[User guide](docs/usage.md) · [Compatibility matrix](docs/compatibility.md) · [Tests and memory measurements](docs/validation.md) · [Development](docs/development.md) · [Release guide](docs/releasing.md) · [Backlog](BACKLOG.md)
+[User guide](docs/usage.md) · [Compatibility matrix](docs/compatibility.md) · [Validation notes](docs/validation.md) · [Development](docs/development.md) · [Release guide](docs/releasing.md)
 
 ## License
 

@@ -1,0 +1,163 @@
+{
+  "macos": "27.3",
+  "architecture": "arm64",
+  "cpu": "Apple M2 Pro",
+  "memory_bytes": 34359738368,
+  "node": "v26.15.1",
+  "python": "3.15.3",
+  "versions": {
+    "pi": "1.12.0",
+    "pi-blood": "pi-blood 0.1.0"
+  },
+  "pi_blood_sha256": "8edd579ca0c2765bbf3d6efbd7bc4f977e8212ee8c78f662688e629106a27472",
+  "artifact_bytes": {
+    "pi": 10386226,
+    "pi-blood": 851877
+  },
+  "samples": {
+    "pi": [
+      {
+        "version_ms": 189.814,
+        "version_maxrss_mib": 108.859375,
+        "offline_ms": 255.127,
+        "offline_maxrss_mib": 122.046875,
+        "idle_rss_mib": 122.25,
+        "idle_footprint_mib": 85.24201965332031,
+        "after_10_rss_mib": 149.5,
+        "after_10_footprint_mib": 112.21278381347656
+      },
+      {
+        "version_ms": 186.451,
+        "version_maxrss_mib": 106.84375,
+        "offline_ms": 257.028,
+        "offline_maxrss_mib": 119.984375,
+        "idle_rss_mib": 120.59375,
+        "idle_footprint_mib": 83.57014465332031,
+        "after_10_rss_mib": 148.75,
+        "after_10_footprint_mib": 111.50975036621094
+      },
+      {
+        "version_ms": 192.124,
+        "version_maxrss_mib": 106.25,
+        "offline_ms": 251.091,
+        "offline_maxrss_mib": 119.09375,
+        "idle_rss_mib": 122.53125,
+        "idle_footprint_mib": 85.6639633178711,
+        "after_10_rss_mib": 151.5625,
+        "after_10_footprint_mib": 114.57257080078125
+      },
+      {
+        "version_ms": 189.099,
+        "version_maxrss_mib": 105.3125,
+        "offline_ms": 256.161,
+        "offline_maxrss_mib": 115.53125,
+        "idle_rss_mib": 124.234375,
+        "idle_footprint_mib": 87.13248443603516,
+        "after_10_rss_mib": 151.453125,
+        "after_10_footprint_mib": 114.087646484375
+      },
+      {
+        "version_ms": 189.132,
+        "version_maxrss_mib": 103.453125,
+        "offline_ms": 254.392,
+        "offline_maxrss_mib": 119.765625,
+        "idle_rss_mib": 124.734375,
+        "idle_footprint_mib": 87.78900909423828,
+        "after_10_rss_mib": 154.5,
+        "after_10_footprint_mib": 117.40055847167969
+      },
+      {
+        "version_ms": 188.836,
+        "version_maxrss_mib": 103.1875,
+        "offline_ms": 267.088,
+        "offline_maxrss_mib": 120.578125,
+        "idle_rss_mib": 125.390625,
+        "idle_footprint_mib": 88.3982925415039,
+        "after_10_rss_mib": 152.265625,
+        "after_10_footprint_mib": 114.96276092529297
+      },
+      {
+        "version_ms": 188.339,
+        "version_maxrss_mib": 105.609375,
+        "offline_ms": 251.191,
+        "offline_maxrss_mib": 117.03125,
+        "idle_rss_mib": 122.84375,
+        "idle_footprint_mib": 85.71058654785156,
+        "after_10_rss_mib": 153.140625,
+        "after_10_footprint_mib": 115.88470458984375
+      }
+    ],
+    "pi-blood": [
+      {
+        "version_ms": 9.561,
+        "version_maxrss_mib": 4.5625,
+        "offline_ms": 52.927,
+        "offline_maxrss_mib": 15.203125,
+        "idle_rss_mib": 4.765625,
+        "idle_footprint_mib": 1.6878204345703125,
+        "after_10_rss_mib": 5.140625,
+        "after_10_footprint_mib": 1.9534683227539062
+      },
+      {
+        "version_ms": 9.961,
+        "version_maxrss_mib": 4.59375,
+        "offline_ms": 52.495,
+        "offline_maxrss_mib": 15.171875,
+        "idle_rss_mib": 4.765625,
+        "idle_footprint_mib": 1.6878204345703125,
+        "after_10_rss_mib": 5.109375,
+        "after_10_footprint_mib": 1.9222183227539062
+      },
+      {
+        "version_ms": 9.928,
+        "version_maxrss_mib": 4.5625,
+        "offline_ms": 51.334,
+        "offline_maxrss_mib": 15.4375,
+        "idle_rss_mib": 4.796875,
+        "idle_footprint_mib": 1.7190704345703125,
+        "after_10_rss_mib": 5.140625,
+        "after_10_footprint_mib": 1.9534683227539062
+      },
+      {
+        "version_ms": 9.45,
+        "version_maxrss_mib": 4.5625,
+        "offline_ms": 51.219,
+        "offline_maxrss_mib": 15.21875,
+        "idle_rss_mib": 4.796875,
+        "idle_footprint_mib": 1.7190704345703125,
+        "after_10_rss_mib": 5.15625,
+        "after_10_footprint_mib": 1.9690933227539062
+      },
+      {
+        "version_ms": 9.548,
+        "version_maxrss_mib": 4.5625,
+        "offline_ms": 50.984,
+        "offline_maxrss_mib": 15.203125,
+        "idle_rss_mib": 4.765625,
+        "idle_footprint_mib": 1.6878204345703125,
+        "after_10_rss_mib": 5.109375,
+        "after_10_footprint_mib": 1.9222183227539062
+      },
+      {
+        "version_ms": 9.353,
+        "version_maxrss_mib": 4.5625,
+        "offline_ms": 53.181,
+        "offline_maxrss_mib": 14.9375,
+        "idle_rss_mib": 4.765625,
+        "idle_footprint_mib": 1.6878204345703125,
+        "after_10_rss_mib": 5.140625,
+        "after_10_footprint_mib": 1.9534683227539062
+      },
+      {
+        "version_ms": 9.314,
+        "version_maxrss_mib": 4.578125,
+        "offline_ms": 51.135,
+        "offline_maxrss_mib": 15.1875,
+        "idle_rss_mib": 4.765625,
+        "idle_footprint_mib": 1.6878204345703125,
+        "after_10_rss_mib": 5.09375,
+        "after_10_footprint_mib": 1.9065933227539062
+      }
+    ]
+  }
+}

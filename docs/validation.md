@@ -1,5 +1,7 @@
 # Validation notes
 
+For memory use, command-line timings and raw samples from the published v0.1.0 binary, see [benchmarks](benchmarks.md).
+
 ## Headless gate
 
 The baseline is Pi 1.12.0 at 908099a, Blood 0.0.30 and Codex CLI 0.180.0 on macOS arm64.
@@ -16,9 +18,9 @@ The baseline is Pi 1.12.0 at 908099a, Blood 0.0.30 and Codex CLI 0.180.0 on macO
 
 Direct model networking, token refresh and decoding of provider-specific partial tool arguments belong to Codex. The Blood protocol parser buffers fragmented JSON lines and executes only complete dynamic requests. Account login/logout are stubbed in automated tests to avoid modifying the developer's account. The actual shared login was exercised through status, models and live runs. Interrupted and failed runs deliberately return nonzero codes and a structured settlement event, even where upstream exits without one. The event schema is a supported subset of Pi, not an SDK guarantee.
 
-### Initial headless benchmark
+### Early headless build
 
-Median of five samples after one warm-up on the development Mac using `scripts/bench.py` and `/usr/bin/time -l`. Both scripts ask for 2 + 2 with fixed output 4. Pi uses the loopback SSE endpoint. Pi Blood uses the Python app-server fixture. Process start and helper costs differ, so these measurements describe the test harness only.
+These historical figures predate the TUI. They show the median of five samples after one warm-up on the development Mac using the original `scripts/bench.py` and `/usr/bin/time -l`. Both scripts ask for 2 + 2 with fixed output 4. Pi uses the loopback SSE endpoint. Pi Blood uses the Python app-server fixture. Process start and helper costs differ, so these measurements describe the test harness only.
 
 | Implementation | Version command | Offline turn | Peak RSS, offline | Artifact |
 | --- | ---: | ---: | ---: | ---: |
@@ -45,6 +47,8 @@ Run `make check` for the Blood type checker, linter and C compiler diagnostics. 
 
 ### Interactive memory use
 
+These figures come from a development build. See the [published binary measurements](benchmarks.md#during-a-live-request) for the release.
+
 One live, read-only request on an M2 Pro with 32 GiB of RAM. The terminal opened at 100 × 30 with session persistence off. The model read a small synthetic file and returned its contents. Values are in MiB. The active row shows the sample with the highest combined resident set size (RSS). Rounding affects totals.
 
 | Stage | Pi Blood RSS | Codex and child RSS | Combined RSS | Combined macOS physical footprint |
@@ -57,9 +61,9 @@ The Codex app server ran only during the request. The sampler uses macOS `proc_p
 
 Run `python3 scripts/memory.py` for idle usage or `python3 scripts/memory.py --live` for one ChatGPT request with only the read and list tools enabled.
 
-### Offline benchmark with the full CLI
+### Offline benchmark with the full CLI before packaging
 
-The same fixture harness ran after the TUI and RPC were added. It uses a Python helper in place of Codex. The peak reported by `/usr/bin/time -l` is a high-water mark for the command. Use the interactive results above to estimate the combined memory during a real request.
+The same fixture harness ran on the local build after the TUI and RPC were added. It uses a Python helper in place of Codex. The peak reported by `/usr/bin/time -l` is a high-water mark for the command. Use the interactive results above to estimate the combined memory during a real request.
 
 | Implementation | Version command | Offline turn | Peak RSS, offline | Artifact |
 | --- | ---: | ---: | ---: | ---: |
@@ -75,7 +79,7 @@ make check
 python3 scripts/clean_test.py --live
 make terminal-test
 python3 scripts/audit.py .local/pi
-python3 scripts/bench.py
+python3 scripts/bench.py --tui --runs 7
 ```
 
 Install optional test dependencies as described in the [development guide](development.md). The audit takes a checkout of the pinned upstream source. The default location is `.local/pi`. The screen scripts save local synthetic frames to `.local/screens.json` and `.local/tmux.json`. The clean-build script’s `--live` flag exercises the account and grants the model shell access in temporary project directories.

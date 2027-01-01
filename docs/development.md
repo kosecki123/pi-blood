@@ -33,8 +33,10 @@ The offline tests inject a scripted `codex` over PATH in disposable folders. Do 
 ```sh
 npm install --prefix .local/reference --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.12.0
 python3 scripts/reference.py
-python3 scripts/bench.py
+python3 scripts/bench.py --tui --runs 7
 ```
+
+See [benchmarks](benchmarks.md) for the measurements, raw samples and instructions for comparing the published binary. Run the benchmark after a release build, since `make test` replaces the local executable with a development build.
 
 For the terminal tests, install tmux and run `make terminal-deps` to install the locked xterm.js packages under `.local/emulators/`. Run `make terminal-test` to build and exercise both terminal modes. To check an existing installation without rebuilding, use `PI_BLOOD_TEST_BINARY="$HOME/.local/bin/pi-blood" make terminal-test`.
 
@@ -44,6 +46,6 @@ The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to 
 
 1. `make dist` builds the committed source in a temporary directory. It checks the pinned Blood compiler, runs the linter and C diagnostics, runs Blood and Python tests, and verifies the binary and license files.
 2. CI checks the release and ZIP checksums, then installs the ZIP into a temporary home. Both terminal suites run against that installed executable.
-3. Successful runs keep the tested ZIP as a private Actions artifact for seven days. [Publishing a release](releasing.md) remains a separate step.
+3. Successful runs keep the tested ZIP as an Actions artifact for seven days. [Publishing a release](releasing.md) remains a separate step.
 
-See [the backlog](../BACKLOG.md), [validation notes](validation.md) and [release instructions](releasing.md).
+See the [validation notes](validation.md), [release instructions](releasing.md) and [archived v0.1.0 backlog](archive/backlog-v0.1.0.md).

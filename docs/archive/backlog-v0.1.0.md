@@ -1,10 +1,10 @@
-# Pi in Blood
+# Pi Blood v0.1.0 backlog
 
 Build a coding agent that can fix a failing test from the command line, then give that same agent Pi’s full interactive terminal experience. Write both the engine and the terminal UI in Blood. Use upstream Pi as the behavioral reference, with no dependency on the TypeScript runtime in the shipped app.
 
 **Account scope** — Use only the [Codex sign-in through ChatGPT](https://github.com/earendil-works/pi/blob/908099a644af9602a1f1bf1e92b4cd6d31f91af6/packages/coding-agent/docs/subscriptions.md#chatgpt-plan) that Pi calls `openai-codex`. Both interfaces share one login and use only models available through that subscription. Exclude API keys, alternate providers and automatic billing fallbacks. Scripted models are offline test fixtures only.
 
-**Pi Blood 0.1.0 is installed.** All 35 items have release checks or evaluation notes. The [validation log](docs/validation.md) records the headless and interactive checks. The [compatibility matrix](docs/compatibility.md) describes the supported Pi workflows and intentional differences.
+This archive covers all 35 items from v0.1.0. See the [validation log](../validation.md) for headless and interactive checks and the [compatibility matrix](../compatibility.md) for supported Pi workflows and intentional differences.
 
 | Milestone | What the user can do | Exit check |
 | --- | --- | --- |

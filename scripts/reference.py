@@ -39,7 +39,7 @@ class Model(BaseHTTPRequestHandler):
             delta["tool_calls"] = [{"index": 0, "type": "function", "id": "call_one",
                 "function": {"name": "read", "arguments": '{"path":"demo.txt"}'}}]
         else:
-            delta["content"] = "4"
+            delta["content"] = getattr(self.server, "reply", "4")
         for d, finish in [(delta, None), ({}, "tool_calls" if tool else "stop")]:
             payload = {"id": "model1", "model": "test", "created": 1,
                        "object": "chat.completion.chunk",

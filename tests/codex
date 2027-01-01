@@ -109,6 +109,8 @@ for raw in sys.stdin:
                 notify("item/agentMessage/delta",delta="working")
         elif case=="unicode":
             answer("Cześć 🩸")
+        elif case=="benchmark":
+            answer("result-" + prompt.split()[-1] + " = 4")
         elif case=="echo":
             answer(prompt)
         elif case=="resume":
