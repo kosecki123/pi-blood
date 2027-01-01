@@ -1,0 +1,133 @@
+namespace piblood
+
+// Pi JSON mode and RPC share the same event projection. No terminal UI state
+// or side effects belong in the agent's event types.
+struct Stream {
+    assistant: bool = false
+    closed: bool = false
+    block: bool = false
+    text: str = ""
+    message: str = ""
+    messages: Vec<str> = []
+    usage: str = "{}"
+    model: str = ""
+}
+
+fn line(body: str) needs { std.sys.Stdio } { write_out("$body\n") }
+fn session_header(s: Session) -> str {
+    "{\"type\":\"session\",\"version\":3,\"id\":${q(s.meta.id)},\"timestamp\":${q(s.meta.created)},\"cwd\":${q(s.meta.root)}}"
+}
+fn message_event(phase: str, msg: str) needs { std.sys.Stdio } {
+    line("{\"type\":\"message_$phase\",\"message\":$msg}")
+}
+fn user_message(role: str, content: str) -> str needs { std.sys.Clock } {
+    "{\"role\":${q(role)},\"content\":${q(content)},\"timestamp\":${std.time.wall_ns()/1000000}}"
+}
+fn assistant_message(st: Stream, reason: str, content: str) -> str needs { std.sys.Clock } {
+    "{\"role\":\"assistant\",\"content\":$content,\"stopReason\":${q(reason)},\"provider\":\"openai-codex\",\"model\":${q(st.model)},\"usage\":${st.usage},\"timestamp\":${std.time.wall_ns()/1000000}}"
+}
+fn update(st: Stream, name: str, extra: str) needs { std.sys.Stdio } {
+    line("{\"type\":\"message_update\",\"usage\":${st.usage},\"assistantMessageEvent\":{\"type\":${q(name)},\"contentIndex\":0$extra}}")
+}
+fn content_text(value: str) -> str {
+    "[{\"type\":\"text\",\"text\":${q(value)}}]"
+}
+fn stream_open(mut st: Stream) needs { Host } {
+    if st.closed { line(r#"{"type":"turn_start"}"#); st.closed = false }
+    if !st.assistant {
+        message_event("start",assistant_message(st,"pending","[]"))
+        st.assistant = true
+    }
+}
+fn stream_close(mut st: Stream, reason: str, content: str) needs { Host } {
+    st.message = assistant_message(st,reason,content)
+    message_event("end",st.message)
+    st.messages.push(st.message.clone())
+    st.assistant = false
+    st.block = false
+    st.text = ""
+}
+fn end_turn(st: Stream, results: str) needs { std.sys.Stdio } {
+    line("{\"type\":\"turn_end\",\"message\":${st.message},\"toolResults\":$results}")
+}
+fn project_event(mut st: Stream, ev: Event, c: Config, code: u8) needs { Host } {
+    match ev.kind {
+        .Begin => {
+            line(r#"{"type":"agent_start"}"#)
+            line(r#"{"type":"turn_start"}"#)
+            let sys = user_message("system",system_prompt(c))
+            message_event("start",sys)
+            message_event("end",sys)
+            let msg = user_message("user",ev.text)
+            message_event("start",msg)
+            message_event("end",msg)
+            st.messages.push(msg)
+        },
+        .Model => st.model = ev.text.clone(),
+        .Usage => {
+            let last = field(parse(ev.text),"last")
+            st.usage = "{\"input\":${number(last,"inputTokens")},\"output\":${number(last,"outputTokens")},\"cacheRead\":${number(last,"cachedInputTokens")},\"totalTokens\":${number(last,"totalTokens")}}"
+        },
+        .Text => {
+            stream_open(mut st)
+            if !st.block { update(st,"text_start",""); st.block = true }
+            st.text.push(ev.text)
+            update(st,"text_delta",",\"delta\":${q(ev.text)}")
+        },
+        .Reasoning => {
+            stream_open(mut st)
+            update(st,"thinking_delta",",\"delta\":${q(ev.text)}")
+        },
+        .Answer => {
+            stream_open(mut st)
+            if !st.block {
+                update(st,"text_start","")
+                update(st,"text_delta",",\"delta\":${q(ev.text)}")
+            }
+            update(st,"text_end",",\"content\":${q(ev.text)}")
+            stream_close(mut st,"stop",content_text(ev.text))
+            end_turn(st,"[]")
+            st.closed = true
+        },
+        .Call => {
+            stream_open(mut st)
+            let tool = "{\"type\":\"toolCall\",\"id\":${q(ev.call)},\"name\":${q(ev.name)},\"arguments\":${ev.args}}"
+            update(st,"toolcall_start",",\"id\":${q(ev.call)},\"name\":${q(ev.name)}")
+            update(st,"toolcall_delta",",\"delta\":${q(ev.args)}")
+            update(st,"toolcall_end",",\"toolCall\":$tool")
+            stream_close(mut st,"toolUse","[$tool]")
+            line("{\"type\":\"tool_execution_start\",\"toolCallId\":${q(ev.call)},\"toolName\":${q(ev.name)},\"args\":${ev.args}}")
+        },
+        .Output => {
+            line("{\"type\":\"tool_execution_update\",\"toolCallId\":${q(ev.call)},\"toolName\":${q(ev.name)},\"partialResult\":{\"content\":${content_text(ev.text)}}}")
+        },
+        .Result => {
+            let keys = "\"toolCallId\":${q(ev.call)},\"toolName\":${q(ev.name)},\"isError\":${ev.failed}"
+            let content = content_text(ev.text)
+            line("{\"type\":\"tool_execution_end\",$keys,\"result\":{\"content\":$content}}")
+            let msg = "{\"role\":\"toolResult\",$keys,\"timestamp\":${std.time.wall_ns()/1000000},\"content\":$content}"
+            message_event("start",msg)
+            message_event("end",msg)
+            st.messages.push(msg.clone())
+            end_turn(st,"[$msg]")
+            line(r#"{"type":"turn_start"}"#)
+            stream_open(mut st)
+        },
+        .Steering => {
+            let msg = user_message("user",ev.text)
+            message_event("start",msg)
+            message_event("end",msg)
+            st.messages.push(msg)
+        },
+        .Error => {
+            let reason = if code == 130 { "aborted" } else { "error" }
+            if !st.assistant { message_event("start",assistant_message(st,reason,"[]")) }
+            stream_close(mut st,reason,content_text(ev.text))
+            end_turn(st,"[]")
+        },
+        .Done => {
+            line("{\"type\":\"agent_end\",\"messages\":${json_list(st.messages)},\"willRetry\":false}")
+            line("{\"type\":\"agent_settled\",\"aborted\":${code == 130}}")
+        },
+    }
+}

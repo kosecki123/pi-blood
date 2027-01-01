@@ -1,0 +1,101 @@
+namespace piblood
+
+// Slot 1 is the subscription transport. Slot 2 is the workspace shell.
+// Keep stdout and stderr separate while draining both on every iteration.
+struct Job {
+    active: bool = false
+    end: u64 = 0
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    errors: std.bytes.Bytes = std.bytes.Bytes.new()
+    truncated: bool = false
+    code: i32 = -1
+    command: str = ""
+}
+
+fn start_job(cmd: str, timeout: u64) -> Job needs { Posix } {
+    if cmd.trim() == "" || cmd.contains("\0") || cmd.len() > 120000 { return Job {code:126} }
+    let code = spawn(2,["/bin/bash","--noprofile","--norc","-c",cmd.clone()],0)
+    if code != 0 { return Job {code:127} }
+    let _ = Posix.send(2,"")
+    Job {active:true, end:Posix.now()+std.num.clamp(timeout,1,300)*1000, command:cmd.clone()}
+}
+
+fn drain_job(mut job: Job, mut buf: Vec<u8>) -> str needs { Posix } {
+    let update = ""
+    if !job.active { return update }
+    for which in 0..2 {
+        let n = take_bytes(2,which.to_i32(),mut buf)
+        if n <= 0 { continue }
+        let used = job.out.len() + job.errors.len()
+        let count = std.num.min(n.to_u64(),65536-used)
+        if count < n.to_u64() { job.truncated = true }
+        if count > 0 {
+            let data = buf.view_of()[0..count]
+            if which == 0 { job.out.push_bytes(data) } else { job.errors.push_bytes(data) }
+            update.push(std.text.from_utf8_lossy(data))
+        }
+    }
+    job.code = Posix.status(2)
+    if job.code != -1 { job.active = false }
+    if job.active && Posix.now() >= job.end {
+        Posix.stop(2)
+        job.code = 124
+        job.active = false
+    }
+    update
+}
+
+fn job_result(job: Job) -> Outcome {
+    let text = std.text.from_utf8_lossy(job.out.view_of())
+    if job.errors.len() > 0 { text.push("\n[stderr]\n${std.text.from_utf8_lossy(job.errors.view_of())}") }
+    if job.truncated { text.push("\n[output truncated at 64 KiB]") }
+    if job.code == 124 { text.push("\n[command timeout or exit 124]") }
+    text.push("\n[exit ${job.code}]")
+    Outcome {ok:job.code == 0, text}
+}
+
+struct Frames {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bad: bool = false
+}
+
+fn feed(mut f: Frames, data: [u8]) -> Vec<str> {
+    let lines = Vec.new<str>()
+    let start: u64 = 0
+    for i in 0..data.len() {
+        if data[i] != 10 { continue }
+        f.bytes.push_bytes(data[start..i])
+        let line: Option<str> = try f.bytes.to_str()
+        if line is .Some(v) {
+            if v != "" { lines.push(v.clone()) }
+        } else { f.bad = true }
+        f.bytes.clear()
+        start = i + 1
+    }
+    if start < data.len() { f.bytes.push_bytes(data[start..data.len()]) }
+    if f.bytes.len() > 16777216 { f.bad = true }
+    lines
+}
+
+test "line framer reassembles UTF-8 and multiple events" {
+    let frames = Frames {}
+    let input = std.bytes.of_str("dę\nabc\n")
+    assert feed(mut frames,input.view_of()[0..2]).is_empty()
+    let items = feed(mut frames,input.view_of()[2..input.len()])
+    assert items.len() == 2 && items[0] == "dę" && items[1] == "abc"
+}
+
+test "process drains both pipes and preserves exit codes" {
+    provide { Host } {
+        let job = start_job("printf 'out'; printf 'err' >&2; exit 7",5)
+        let buf = Vec.filled<u8>(4096,0)
+        loop {
+            if !job.active { break }
+            let _ = Posix.wait(10,0)
+            let _ = drain_job(mut job,mut buf)
+        }
+        let result = job_result(job)
+        assert job.code == 7 && !result.ok
+        assert result.text.contains("out") && result.text.contains("err")
+    }
+}

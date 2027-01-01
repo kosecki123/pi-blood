@@ -1,0 +1,7 @@
+.local/
+.blood/
+bin/
+*.dSYM/
+.DS_Store
+__pycache__/
+*.pyc

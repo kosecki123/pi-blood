@@ -1,0 +1,64 @@
+namespace piblood
+
+fn headless(c: Config, mut s: Session) -> u8 needs { Host } {
+    let inspect = c.action == "models" || c.action == "status"
+    let json = c.output == "json" && !inspect
+    let stream = Stream {}
+    if json { line(session_header(s)) }
+    let e = begin(c,mut s,c.prompt,c.image,inspect)
+    loop {
+        if Posix.signal() != 0 { cancel(mut e,c,mut s) }
+        tick(mut e,c,mut s)
+        if json { for item in e.events { project_event(mut stream,item,c,e.code) } }
+        e.events.clear()
+        if !e.busy { break }
+        let _ = Posix.wait(30,0)
+    }
+    if e.code != 0 { err(e.error); return e.code }
+    if inspect {
+        write_out("Signed in with ChatGPT (${e.plan})\n")
+        if c.action == "models" {
+            for m in e.models { write_out("${m.id}  ${std.text.join(m.efforts,", ")}\n") }
+        }
+    } else if !json { write_out("${e.final_text}\n") }
+    0
+}
+
+fn run() -> u8 needs { Host } {
+    Posix.init()
+    let c = config(std.os.args())
+    if c.problem != "" { err(c.problem); return 2 }
+    match c.action {
+        "version" => { write_out("pi-blood 0.1.0\n"); return 0 },
+        "help" => { write_out(help()); return 0 },
+        "login" | "logout" => {
+            let code = spawn(3,["codex",c.action.clone()],3)
+            if code != 0 { err("Codex ${c.action} failed."); return 1 }
+            return 0
+        },
+        "sessions" => {
+            for f in saved_sessions(c) { write_out("${f.id}  ${f.name}\n") }
+            return 0
+        },
+        _ => {},
+    }
+    let s = fresh(c)
+    if c.resume != "" {
+        let .Some(previous) = resume(c,c.resume) else { err("No unique, readable project session matches ${c.resume}."); return 2 }
+        s = previous
+        if s.warning != "" { err(s.warning) }
+    }
+    if c.action == "" {
+        if Posix.stdin_tty() == 0 {
+            let input: Option<std.bytes.Bytes> = try std.sys.Stdio.read_all_bytes(1048576)
+            let .Some(bytes) = input else { err("Cannot read stdin (limit 1 MiB)."); return 2 }
+            let text: Option<str> = try bytes.to_str()
+            let .Some(v) = text else { err("Expected UTF-8 input."); return 2 }
+            if v != "" { c.prompt = "${c.prompt}\n$v".trim() }
+        }
+        if c.prompt.trim() == "" { err("Supply a prompt or pipe text. See --help."); return 2 }
+    }
+    headless(c,mut s)
+}
+
+pub fn main() -> u8 { provide { Host } { run() } }

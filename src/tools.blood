@@ -1,0 +1,175 @@
+namespace piblood
+
+struct Outcome { ok: bool = false, text: str = "" }
+fn bad(s: str) -> Outcome { Outcome {text: s.clone()} }
+fn good(s: str) -> Outcome { Outcome {ok: true, text: s.clone()} }
+
+// Tools are declared only after policy resolution and checked again on receipt.
+fn spec(name: str) -> str {
+    let (desc, props, required) = match name {
+        "ls" => ("List files inside a directory. Use . for project root.", r#""path":{"type":"string"}"#, r#"["path"]"#),
+        "read" => ("Read a UTF-8 file, optionally starting at a 1-based line offset.", r#""path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}"#, r#"["path"]"#),
+        "edit" => ("Replace one unique exact block in a file. Read it first. Empty newText deletes the block.",r#""path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"}"#, r#"["path","oldText","newText"]"#),
+        "write" => ("Create or overwrite an entire UTF-8 file.",r#""path":{"type":"string"},"content":{"type":"string"}"#,r#"["path","content"]"#),
+        _ => ("Execute a non-interactive Bash command. Timeout in seconds, at most 300.",r#""command":{"type":"string"},"timeout":{"type":"integer"}"#,r#"["command"]"#),
+    }
+    "{\"type\":\"function\",\"name\":${q(name)},\"description\":${q(desc)},\"inputSchema\":{\"type\":\"object\",\"properties\":{$props},\"required\":$required,\"additionalProperties\":false}}"
+}
+
+fn tool_specs(c: Config) -> str {
+    let items = Vec.new<str>()
+    for tool in c.tools { items.push(spec(tool)) }
+    json_list(items)
+}
+
+fn project_path(root: str, name: str) -> str {
+    let p = name.clone()
+    if p == root { return "." }
+    if p.starts_with("$root/") { p = tail(p,root.len()+1) }
+    if p == "." { return "." }
+    if p.starts_with("/") || p.contains("\0") || p == "" { return "" }
+    let parts = Vec.new<str>()
+    for part in p.split("/") {
+        if part == ".." || part == ".git" || part == ".pi-blood" { return "" }
+        if part != "" && part != "." { parts.push(part.clone()) }
+    }
+    std.text.join(parts,"/")
+}
+
+fn check_dir(path: str) -> bool needs { std.sys.Fs } {
+    let p = "."
+    for part in path.split("/") {
+        if part == ".." { return false }
+        p.push("/$part")
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+        let .Some(s) = st else { return false }
+        if s.kind != .Dir { return false }
+    }
+    true
+}
+
+fn list_dir(p: str) -> Outcome needs { std.sys.Fs } {
+    if !check_dir(p) { return bad("Directory unavailable or symbolic link: $p") }
+    let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(p)
+    let .Some(xs) = entries else { return bad("Cannot list $p") }
+    let out = ""
+    for ent in xs {
+        if ent.name == ".git" || ent.name == ".pi-blood" { continue }
+        out.push(ent.name)
+        if ent.kind == .Dir { out.push("/") }
+        if ent.kind == .Symlink { out.push("@") }
+        out.push("\n")
+        if out.len() > 48000 { break }
+    }
+    good(capped(out,48000))
+}
+
+fn workspace_file(path: str) -> Outcome needs { Posix } {
+    let bytes = Vec.filled<u8>(4194304,0)
+    let n = Posix.file(path,mut bytes.items.slice_mut(0,4194304))
+    if n == -2 { return bad("File exceeds 4 MiB: $path") }
+    if n < 0 { return bad("Cannot open $path (missing, symbolic link, or not a regular file)") }
+    let value: Option<str> = try std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()])
+    let .Some(s) = value else { return bad("Not a UTF-8 file") }
+    if s.contains("\0") { return bad("Binary file") }
+    good(s)
+}
+
+fn lines_of(s: str, offset: u64, count: u64) -> Outcome {
+    let start = std.num.max(offset,1) - 1
+    let lines = s.split("\n")
+    if start >= lines.len() { return bad("offset is beyond the last line") }
+    let end = std.num.min(lines.len(), start + std.num.min(count,2000))
+    let out = ""
+    for i in start..end {
+        if i > start { out.push("\n") }
+        out.push(lines[i])
+        if out.len() > 48000 { return good(capped(out,48000)) }
+    }
+    if end < lines.len() { out.push("\n[More lines at offset ${end+1}]") }
+    good(out)
+}
+
+fn unique_edit(original: str, old: str, replacement: str) -> Outcome {
+    if old == "" { return bad("oldText must be nonempty") }
+    let crlf = original.contains("\r\n") && !original.replace("\r\n","").contains("\n")
+    let needle = if crlf { old.replace("\r\n","\n").replace("\n","\r\n") } else { old.clone() }
+    let after = if crlf { replacement.replace("\r\n","\n").replace("\n","\r\n") } else { replacement.clone() }
+    let pos: Option<u64> = try original.find(needle)
+    let .Some(i) = pos else { return bad("No exact match. Read the current file and try again.") }
+    let next = std.text.next_grapheme(original,i)
+    if tail(original,next).contains(needle) { return bad("Ambiguous edit. Include more surrounding text.") }
+    if needle == after { return bad("Edit would not change the file") }
+    let result = "${head(original,i)}$after${tail(original,i+needle.len())}"
+    if result.len() > 4194304 { return bad("Result exceeds 4 MiB.") }
+    good(result)
+}
+
+fn diff_lines(before: str, after: str) -> str {
+    let a = before.split("\n")
+    let b = after.split("\n")
+    let i: u64 = 0
+    loop {
+        if i >= a.len() || i >= b.len() || a[i] != b[i] { break }
+        i = i + 1
+    }
+    let common: u64 = 0
+    loop {
+        if common >= a.len()-i || common >= b.len()-i || a[a.len()-1-common] != b[b.len()-1-common] { break }
+        common = common + 1
+    }
+    let out = "@@ line ${i+1} @@"
+    for j in i..a.len()-common {
+        out.push("\n- ${a[j]}")
+        if out.len() > 16000 { break }
+    }
+    for j in i..b.len()-common {
+        out.push("\n+ ${b[j]}")
+        if out.len() > 32000 { break }
+    }
+    capped(out,32000)
+}
+
+fn file_tool(c: Config, name: str, args: std.json.Value) -> Outcome needs { Host } {
+    if !c.tools.contains(name) { return bad("Tool disabled: $name") }
+    let p = project_path(c.root,string(args,"path"))
+    if p == "" { return bad("Use a path within the workspace without .. or private directories.") }
+    if name == "ls" { return list_dir(p) }
+    if p == "." { return bad("Expected a regular file") }
+    if name == "write" {
+        if !field(args,"content").is_str() { return bad("Missing content") }
+        let data = string(args,"content")
+        if data.len() > 4194304 || data.contains("\0") { return bad("Expected text up to 4 MiB") }
+        if Posix.replace(p,data,"",0) != 0 { return bad("Cannot write $p. Symbolic links are refused.") }
+        return good("Wrote ${data.len()} bytes to $p")
+    }
+    let original = workspace_file(p)
+    if !original.ok { return original }
+    if name == "read" {
+        for k in ["offset","limit"] {
+            if !field(args,k).is_null() && number(args,k) == 0 { return bad("Expected a positive $k") }
+        }
+        return lines_of(original.text,number(args,"offset"),field(args,"limit").as_u64() ?? 2000)
+    }
+    if name != "edit" || !field(args,"newText").is_str() { return bad("Missing edit arguments") }
+    let edited = unique_edit(original.text,string(args,"oldText"),string(args,"newText"))
+    if !edited.ok { return edited }
+    if Posix.replace(p,edited.text,original.text,1) != 0 { return bad("Could not commit $p. Read it again first.") }
+    good("Edited $p\n${diff_lines(original.text,edited.text)}")
+}
+
+test "paths and symlink-independent lexical policy" {
+    assert project_path("/a","/abc/work") == ""
+    assert project_path("/a","/a/work") == "work"
+    assert project_path("/a","./a//b") == "a/b"
+    assert project_path("/a","a/../b") == ""
+}
+
+test "exact edits fail closed" {
+    assert !unique_edit("aaa","aa","x").ok
+    assert !unique_edit("a","missing","x").ok
+    assert unique_edit("a\r\nb\r\n","a\nb","c\nd").text == "c\r\nd\r\n"
+    assert unique_edit("a😀b","😀","ę").text == "aęb"
+    assert lines_of("one\ntwo\nthree",2,1).text.starts_with("two\n")
+    assert diff_lines("a\nb","a\nc").contains("- b\n+ c")
+}

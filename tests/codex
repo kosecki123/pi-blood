@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Offline stand-in for Codex app-server. No network and no credential access."""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+case = os.environ.get("CASE","text")
+if sys.argv[1] in ("login","logout"):
+    print(sys.argv[1], "fixture")
+    sys.exit()
+assert sys.argv[1:] == ["app-server","--forced-login-method","chatgpt"]
+assert not any(k in os.environ for k in ("OPENAI_API_KEY","CODEX_API_KEY","OPENAI_BASE_URL"))
+
+def send(**kw):
+    data = (json.dumps(kw,ensure_ascii=False)+"\n").encode()
+    if b'\xf0' in data:
+        i = data.index(b'\xf0')+2
+        sys.stdout.buffer.write(data[:i])
+        sys.stdout.buffer.flush()
+        time.sleep(.03)
+        data=data[i:]
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+def notify(method,**kw):
+    send(method=method,params=dict(threadId="t1",turnId="r1",**kw))
+
+def answer(text):
+    notify("item/agentMessage/delta",delta=text)
+    notify("item/completed",item={"type":"agentMessage","text":text})
+    notify("thread/tokenUsage/updated",tokenUsage={"total":{"totalTokens":25},
+        "last":{"totalTokens":25,"inputTokens":20,"outputTokens":5},"modelContextWindow":4096})
+    notify("turn/completed",turn={"status":"completed"})
+
+def tool(name,params,idx=1):
+    send(method="item/tool/call",params=dict(threadId="t1",turnId="r1",callId="call"+str(idx),
+        tool=name,arguments=params),id=90+idx)
+
+def log(row):
+    if os.environ.get("TRACE_FILE"):
+        with open(os.environ["TRACE_FILE"],"a") as f:
+            f.write(json.dumps(row)+"\n")
+
+def next_step():
+    global index
+    if index < len(steps):
+        name, args = steps[index]
+        index += 1
+        tool(name,args,index)
+    else:
+        answer("4" if case=="tool" else "verified" if results and results[-1]["success"] else "failed")
+
+index=0
+steps=[]
+results=[]
+model="fixture"
+for raw in sys.stdin:
+    row=json.loads(raw)
+    log(row)
+    m=row.get("method")
+    p=row.get("params")
+    i=row.get("id")
+    if m=="initialize":
+        send(id=i,result={})
+    elif m=="account/read":
+        send(id=i,result={"account":{"type":"apiKey" if case=="key" else "chatgpt","planType":"test"}})
+    elif m=="model/list":
+        send(id=i,result={"data":[{"model":k,"isDefault":k=="fixture",
+            "supportedReasoningEfforts":[{"reasoningEffort":v} for v in ["low","medium","high"]],
+            "inputModalities":["text","image"] if k=="fixture" else ["text"],
+            "defaultReasoningEffort":"medium"} for k in ["fixture","second"]]})
+    elif m=="thread/start":
+        assert p["isolatedDynamicTools"] and p["ephemeral"] and not p["allowProviderModelFallback"]
+        assert p["modelProvider"]=="openai" and p["environments"]==[]
+        assert all(t["inputSchema"]["additionalProperties"] is False for t in p["dynamicTools"])
+        model=p["model"]
+        send(id=i,result={"thread":{"id":"t1"},"model":model,
+                          "modelProvider":"wrong" if case=="wrong" else "openai"})
+    elif m=="turn/start":
+        send(id=i,result={"turn":{"id":"r1"}})
+        prompt=p["input"][0]["text"]
+        if case=="invalid":
+            print("{bad",flush=True)
+        elif case=="disconnect":
+            sys.exit()
+        elif case=="error":
+            notify("error",error={"message":"demo failure"},willRetry=False)
+        elif case=="limit":
+            send(id=i,error={"message":"usage limit reached"})
+        elif case=="cancel":
+            time.sleep(12)
+        elif case=="delay":
+            if "follow" in prompt:
+                answer("followed")
+            else:
+                time.sleep(.3)
+                notify("item/agentMessage/delta",delta="working")
+        elif case=="unicode":
+            answer("Cześć 🩸")
+        elif case=="echo":
+            answer(prompt)
+        elif case=="resume":
+            answer("remembered" if "add.py" in prompt and "verified" in prompt else "lost")
+        elif case=="evil":
+            answer("untrusted\x1b]52;c;AAAA\a\x1b[2J text")
+        elif case=="rich":
+            notify("item/reasoning/summaryTextDelta",delta="Summary ready")
+            notify("account/rateLimits/updated",rateLimits={"primary":{"windowDurationMins":300,"usedPercent":15}})
+            answer("# Result\n**Done**\n```python\nprint(42)\n```\n"+"Hello 世界 é 🩸\n"*40)
+        elif case in ("fix","stale"):
+            cmd={"command":"python3 -B check.py"}
+            steps=[("bash",cmd),("read",{"path":"add.py"}),
+                   ("edit",{"path":"add.py","oldText":"a - b" if case=="fix" else "not present","newText":"a + b"}),
+                   ("bash",cmd)]
+            next_step()
+        elif case=="duplicate":
+            tool("bash",{"command":"echo ran >> ran.txt"})
+        elif case=="tool":
+            steps=[("read",{"path":"demo.txt"})]
+            next_step()
+        elif case=="custom":
+            steps=json.loads(os.environ["CALLS"])
+            next_step()
+        else:
+            answer("4")
+    elif m=="turn/steer":
+        send(id=i,result={"turnId":"r1"})
+        answer("steered")
+    elif m=="turn/interrupt":
+        sys.exit()
+    elif "result" in row:
+        results.append(row["result"])
+        if case=="duplicate":
+            tool("bash",{"command":"echo ran >> ran.txt"})
+        else:
+            next_step()

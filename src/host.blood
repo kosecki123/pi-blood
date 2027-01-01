@@ -1,0 +1,82 @@
+namespace piblood
+
+extern service Posix {
+    fn file(path: [u8], mut buf: [u8]) -> i32 = "pb_file"
+    fn replace(path: [u8], data: [u8], before: [u8], compare: i32) -> i32 = "pb_replace"
+    fn nonce() -> u64 = "pb_nonce"
+    fn lock(path: [u8]) -> i32 = "pb_lock"
+    fn unlock(fd: i32) = "pb_unlock"
+    fn init() = "pb_init"
+    fn now() -> u64 = "pb_now"
+    fn signal() -> i32 = "pb_signal"
+    fn tty() -> i32 = "pb_tty"
+    fn stdin_tty() -> i32 = "pb_isin"
+    fn size(which: i32) -> i32 = "pb_size"
+    fn term(enabled: i32) -> i32 = "pb_term"
+    fn suspend() = "pb_suspend"
+    fn cwd(mut buf: [u8]) -> i32 = "pb_cwd"
+    fn wait(ms: i32, input: i32) -> i32 = "pb_wait"
+    fn spawn(slot: i32, args: [u8], mode: i32) -> i32 = "pb_spawn"
+    fn send(slot: i32, data: [u8]) -> i32 = "pb_send"
+    fn read(slot: i32, err: i32, mut buf: [u8]) -> i32 = "pb_read"
+    fn status(slot: i32) -> i32 = "pb_status"
+    fn stop(slot: i32) = "pb_stop"
+}
+
+layer Host = { Posix, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live }
+
+fn cwd() -> str needs { Posix } {
+    let b = Vec.filled<u8>(4096, 0)
+    let n = Posix.cwd(mut b.items.slice_mut(0, 4096))
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(b.view_of()[0..n.to_u64()]) ?? ""
+}
+
+fn env(name: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? ""
+}
+
+fn write_out(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(s)
+}
+
+fn err(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+fn spawn(slot: i32, args: Vec<str>, mode: i32) -> i32 needs { Posix } {
+    for a in args { if a.contains("\0") { return -1 } }
+    Posix.spawn(slot, std.text.join(args, "\0"), mode)
+}
+
+fn take_bytes(slot: i32, stream: i32, mut buf: Vec<u8>) -> i32 needs { Posix } {
+    let n = buf.len()
+    Posix.read(slot, stream, mut buf.items.slice_mut(0, n))
+}
+
+fn cut(s: str, start: u64, end: u64) -> str {
+    if start >= end || start >= s.len() { return "" }
+    let a = s.floor_char_boundary(start)
+    let b = s.floor_char_boundary(std.num.min(end, s.len()))
+    s[a..b].clone()
+}
+
+fn tail(s: str, start: u64) -> str { cut(s, start, s.len()) }
+fn head(s: str, limit: u64) -> str { cut(s, 0, limit) }
+fn capped(s: str, limit: u64) -> str {
+    if s.len() > limit { "${head(s,limit)}\n… [truncated]" } else { s.clone() }
+}
+
+fn parse(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+fn string(v: std.json.Value, key: str) -> str { field(v,key).as_str() ?? "" }
+fn number(v: std.json.Value, key: str) -> u64 { field(v,key).as_u64() ?? 0 }
+fn flag(v: std.json.Value, key: str) -> bool { field(v,key).as_bool() ?? false }
+fn q(s: str) -> str { std.json.encode(s) }
+fn json_list(items: Vec<str>) -> str { "[${std.text.join(items,",")}]" }
+
+fn read_text(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+fn save_text(path: str, data: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.write_text(path, data)
+    r.is_ok()
+}
+
+fn stamp() -> str needs { std.sys.Clock } { "${std.time.wall_ns()}" }

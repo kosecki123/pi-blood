@@ -1,0 +1,219 @@
+namespace piblood
+
+@derive(std.Json)
+struct Entry {
+    id: str
+    parent: str
+    role: str
+    text: str
+    time: i64
+    tool: str = ""
+    call: str = ""
+    args: str = ""
+    failed: bool = false
+}
+
+@derive(std.Json)
+struct Header {
+    id: str
+    root: str
+    created: str
+    name: str = ""
+    leaf: str = ""
+    tokens: u64 = 0
+    kind: str = "pi-blood/1"
+}
+
+struct Session {
+    meta: Header
+    entries: Vec<Entry> = []
+    revision: u64 = 0
+    warning: str = ""
+}
+
+fn iso() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.time.Timestamp {ns: std.time.wall_ns()})
+}
+fn new_id() -> str needs { Posix } { std.text.fmt_hex_u64(Posix.nonce(),16) }
+
+fn fresh(c: Config) -> Session needs { Host } {
+    Session {meta: Header {id: new_id(), root: c.root.clone(), created: iso()}}
+}
+
+fn session_path(c: Config, s: Session) -> str { "${c.dir}/${s.meta.id}.jsonl" }
+
+fn serialize(s: Session) -> str {
+    let out = "${std.json.encode(s.meta)}\n"
+    for e in s.entries { out.push("${std.json.encode(e)}\n") }
+    out
+}
+
+fn remember(c: Config, mut s: Session) -> bool needs { Host } {
+    if !c.save { return true }
+    if !mkdir(c.dir) { return false }
+    let lock = Posix.lock("${c.dir}/.writer")
+    if lock < 0 { return false }
+    defer Posix.unlock(lock)
+    let p = session_path(c,s)
+    if exists(p) {
+        if s.revision == 0 || std.hash.fnv1a(read_text(p)) != s.revision { return false }
+    } else if s.revision != 0 { return false }
+    let data = serialize(s)
+    if !save_text(p,data) { return false }
+    s.revision = std.hash.fnv1a(data)
+    true
+}
+
+fn append(mut s: Session, role: str, text: str, tool: str, call: str, args: str, failed: bool) needs { Host } {
+    let id = new_id()
+    s.entries.push(Entry {id:id.clone(), parent:s.meta.leaf.clone(), role:role.clone(),
+        text:text.clone(), tool:tool.clone(), call:call.clone(), args:args.clone(),
+        time: std.time.wall_ns()/1000000, failed})
+    s.meta.leaf = id
+    if role == "user" && s.meta.name == "" { s.meta.name = head(text.replace("\n"," "),64) }
+}
+
+fn note(mut s: Session, role: str, text: str) needs { Host } {
+    append(mut s,role,text,"","","",false)
+}
+
+// Parent links always point backward. Walk only the selected branch.
+fn branch(s: Session) -> Vec<u64> {
+    let ids = Vec.new<u64>()
+    let at = s.meta.leaf.clone()
+    for i in 0..s.entries.len() {
+        let j = s.entries.len()-1-i
+        if s.entries[j].id == at {
+            ids.push(j)
+            at = s.entries[j].parent.clone()
+        }
+    }
+    let out = Vec.new<u64>()
+    for j in 0..ids.len() { out.push(ids[ids.len()-1-j]) }
+    out
+}
+
+fn clone_branch(c: Config, s: Session) -> Session needs { Host } {
+    let next = fresh(c)
+    for j in branch(s) { next.entries.push(s.entries[j].clone()) }
+    next.meta.leaf = s.meta.leaf.clone()
+    next.meta.name = "Fork · ${s.meta.name}"
+    next
+}
+
+fn last_answer(s: Session) -> str {
+    let ids = branch(s)
+    for i in 0..ids.len() {
+        let j = ids[ids.len()-1-i]
+        if s.entries[j].role == "assistant" { return s.entries[j].text.clone() }
+    }
+    ""
+}
+
+fn decode_session(data: str, root: str) -> Option<Session> {
+    let rows = data.split("\n")
+    if rows.is_empty() { return .None }
+    let h: Option<Header> = try std.json.decode<Header>(rows[0])
+    let .Some(meta) = h else { return .None }
+    if meta.root != root || meta.kind != "pi-blood/1" || meta.id.contains("/") || meta.id == "" { return .None }
+    let s = Session {meta,revision:std.hash.fnv1a(data)}
+    let seen = Set.new<str>()
+    for i in 1..rows.len() {
+        if rows[i].is_empty() { continue }
+        let val: Option<Entry> = try std.json.decode<Entry>(rows[i])
+        let .Some(e) = val else {
+            if i+1 == rows.len() && !data.ends_with("\n") { s.warning = "Recovered a truncated session tail."; break }
+            return .None
+        }
+        if e.id == "" || seen.contains(e.id) || (e.parent != "" && !seen.contains(e.parent)) { return .None }
+        let _ = seen.insert(e.id.clone())
+        s.entries.push(e)
+    }
+    if s.meta.leaf != "" && !seen.contains(s.meta.leaf) {
+        if s.warning == "" { return .None }
+        s.meta.leaf = if s.entries.is_empty() { "" } else { s.entries[s.entries.len()-1].id.clone() }
+    }
+    .Some(s)
+}
+
+struct Saved { id: str, name: str, updated: i64 }
+fn saved_sessions(c: Config) -> Vec<Saved> needs { std.sys.Fs } {
+    let out = Vec.new<Saved>()
+    let files = std.sys.Fs.list(c.dir) ?? []
+    for file in files {
+        if !file.name.ends_with(".jsonl") || file.kind != .File { continue }
+        let path = "${c.dir}/${file.name}"
+        let info: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        let .Some(st) = info else { continue }
+        let data = read_text(path)
+        let row = head(data,data.find("\n") ?? data.len())
+        let header: Option<Header> = try std.json.decode<Header>(row)
+        if header is .Some(h) {
+            if h.root == c.root && "${h.id}.jsonl" == file.name && h.kind == "pi-blood/1" {
+                out.push(Saved {id:h.id.clone(),name:h.name.clone(),updated:st.modified.ns})
+            }
+        }
+    }
+    out.sort_by { a,b => b.updated.cmp(a.updated) }
+    out
+}
+
+fn resume(c: Config, which: str) -> Option<Session> needs { std.sys.Fs } {
+    let id = ""
+    for f in saved_sessions(c) {
+        if which == "latest" { id = f.id.clone(); break }
+        if f.id.starts_with(which) {
+            if id != "" { return .None }
+            id = f.id.clone()
+        }
+    }
+    if id == "" { return .None }
+    decode_session(read_text("${c.dir}/$id.jsonl"),c.root)
+}
+
+fn history(s: Session, limit: u64) -> str {
+    let ids = branch(s)
+    let parts = Vec.new<str>()
+    let size: u64 = 0
+    for i in 0..ids.len() {
+        let j = ids[ids.len()-1-i]
+        let e = s.entries[j].clone()
+        if e.role == "private" { continue }
+        let block = if e.role == "tool" {
+            "Tool ${e.tool} ${capped(e.args,4096)} · failed=${e.failed}\n${capped(e.text,16000)}"
+        } else { "${e.role}: ${capped(e.text,32768)}" }
+        if size + block.len() > limit { parts.push("[Earlier entries omitted]"); break }
+        size = size + block.len()
+        parts.push(block)
+        if e.role == "summary" { break }
+    }
+    let out = ""
+    for i in 0..parts.len() { out.push("${parts[parts.len()-1-i]}\n") }
+    out
+}
+
+fn compact(mut s: Session, focus: str) needs { Host } {
+    let summary = "Context checkpoint. $focus\n${history(s,24000)}"
+    note(mut s,"summary",summary)
+}
+
+test "branch history and truncated tail recovery" {
+    provide { Host } {
+        let c = Config {root:"/demo"}
+        let s = fresh(c)
+        note(mut s,"user","one")
+        let base = s.meta.leaf.clone()
+        note(mut s,"assistant","two")
+        s.meta.leaf = base
+        note(mut s,"user","three")
+        assert branch(s).len() == 2
+        assert !history(s,3000).contains("two")
+        let data = serialize(s)
+        let r = decode_session("$data{",c.root)
+        assert r.is_some()
+        assert decode_session(data,"/other").is_none()
+        let fork = clone_branch(c,s)
+        assert fork.entries.len() == 2
+        assert fork.meta.id != s.meta.id
+    }
+}

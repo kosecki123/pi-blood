@@ -1,0 +1,186 @@
+namespace piblood
+
+fn help() -> str {
+    r#"pi-blood 0.1.0   ·   A coding agent in Blood for ChatGPT
+
+  pi-blood                             Start the terminal UI
+  pi-blood -p "Explain this project"   Print only the final response
+  pi-blood --allow-shell -p "Run tests and fix the failure"
+  git diff | pi-blood -p "Review these changes"
+  pi-blood login | status | logout | models | sessions
+  pi-blood --continue                  Resume the latest local session
+
+  -p, --print             One request, then exit
+  --mode text|json|rpc    Terminal/text, JSON Lines or bidirectional RPC
+  --model ID              A Codex model available to your ChatGPT account
+  --thinking LEVEL        A supported reasoning effort, e.g. medium
+  -c, --continue          Continue in the current project
+  -r, --resume ID         Open a session by ID or unambiguous prefix
+  --no-session            Do not save or load the conversation
+  --read-only             Only expose read and ls
+  --no-tools              Disable all tools
+  -t, --tools LIST        read,ls,edit,write,bash (comma separated)
+  --allow-shell           Enable unsandboxed Bash in the current directory
+  --trust                 Load project AGENTS.md and .pi-blood.json for this run
+  --max-turns N           Maximum tool rounds (default 32)
+  --timeout N             Maximum seconds for a run (default 600)
+  --tui-mode MODE         fullscreen or regular
+  --image PATH            Attach a workspace PNG, JPEG, GIF or WebP
+  -h, --help              Show usage
+  -v, --version           Show the version
+
+Files can be changed by default. Bash requires --allow-shell, even with --tools.
+Login and logout affect the shared Codex account. No API key is used.
+"#
+}
+
+@derive(std.Json)
+struct Prefs {
+    model: str = ""
+    effort: str = ""
+    mode: str = "fullscreen"
+    theme: str = "night"
+    scope: Vec<str> = []
+    bindings: Map<str,str> = Map.new()
+}
+
+struct Config {
+    root: str = ""
+    home: str = ""
+    dir: str = ""
+    prompt: str = ""
+    action: str = ""
+    output: str = "text"
+    print: bool = false
+    save: bool = true
+    resume: str = ""
+    trust: bool = false
+    shell: bool = false
+    readonly: bool = false
+    tools: Vec<str> = ["read","ls","edit","write"]
+    rounds: u64 = 32
+    timeout: u64 = 600
+    image: str = ""
+    prefs: Prefs = Prefs {}
+    instructions: str = ""
+    sources: Vec<str> = []
+    problem: str = ""
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+fn mkdir(path: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.make_dir_all(path)
+    r.is_ok()
+}
+
+fn local_config(mut c: Config) needs { Host } {
+    c.instructions = ""
+    c.sources = []
+    let path = "${c.home}/settings.json"
+    c.prefs = std.json.decode<Prefs>(read_text(path)) ?? Prefs {}
+    if exists(path) { c.sources.push(path) }
+    if !c.trust { return }
+    let dirs = Vec.new<str>()
+    let dir = c.root.clone()
+    for _ in 0..64 {
+        dirs.push(dir.clone())
+        if exists("$dir/.git") || dir == env("HOME") || dir == "/" { break }
+        dir = std.path.parent(dir) ?? "/"
+    }
+    for i in 0..dirs.len() {
+        let p = "${dirs[dirs.len()-1-i]}/AGENTS.md"
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+        if st is .Some(f) {
+            if f.kind == .File && f.len <= 131072 {
+                c.instructions.push("\nInstructions from $p:\n${read_text(p)}\n")
+                c.sources.push(p)
+            }
+        }
+    }
+    let project = "${c.root}/.pi-blood.json"
+    if exists(project) {
+        let settings = parse(read_text(project))
+        let model = string(settings,"model")
+        let effort = string(settings,"effort")
+        if model != "" { c.prefs.model = model }
+        if effort != "" { c.prefs.effort = effort }
+        c.sources.push(project)
+    }
+    c.instructions = capped(c.instructions, 65536)
+}
+
+fn settings(c: Config) -> bool needs { std.sys.Fs } {
+    mkdir(c.home) && save_text("${c.home}/settings.json",std.json.encode(c.prefs))
+}
+
+fn config(args: Vec<str>) -> Config needs { Host } {
+    let c = Config {root: cwd(), home: env("PI_BLOOD_HOME")}
+    if c.home == "" { c.home = "${env("HOME")}/.pi-blood" }
+    if !c.home.starts_with("/") || c.root == "" { c.problem = "Use an absolute PI_BLOOD_HOME and an accessible working directory."; return c }
+    c.dir = "${c.home}/sessions/${std.hash.fnv1a(c.root)}"
+    c.trust = read_text("${c.dir}/trusted") == c.root
+    for arg in args {
+        if arg == "--" { break }
+        if arg == "--trust" { c.trust = true }
+    }
+    local_config(mut c)
+    let words = Vec.new<str>()
+    let literal = false
+    let chosen = false
+    let i: u64 = 0
+    loop {
+        if i >= args.len() { break }
+        let a = args[i].clone()
+        i = i + 1
+        if literal { words.push(a); continue }
+        if a == "--" { literal = true; continue }
+        if i == 1 && ["login","logout","status","models","sessions"].to_vec().contains(a) { c.action = a; continue }
+        if !a.starts_with("-") { words.push(a); continue }
+        match a {
+            "-p" | "--print" => c.print = true,
+            "-v" | "--version" => c.action = "version",
+            "-h" | "--help" => c.action = "help",
+            "-c" | "--continue" => c.resume = "latest",
+            "--no-session" => c.save = false,
+            "--read-only" => c.readonly = true,
+            "--no-tools" => { chosen = true; c.tools = [] },
+            "--allow-shell" => c.shell = true,
+            "--trust" => {},
+            "--mode" | "--model" | "--thinking" | "--tui-mode" | "--max-turns" | "--timeout" | "--tools" | "-t" | "--resume" | "-r" | "--image" => {
+                if i >= args.len() { c.problem = "Missing value for $a"; break }
+                let v = args[i].clone()
+                i = i + 1
+                match a {
+                    "--mode" => c.output = v,
+                    "--model" => c.prefs.model = v,
+                    "--thinking" => c.prefs.effort = v,
+                    "--tui-mode" => c.prefs.mode = v,
+                    "--max-turns" => c.rounds = std.num.parse_u64(v) ?? 0,
+                    "--timeout" => c.timeout = std.num.parse_u64(v) ?? 0,
+                    "--tools" | "-t" => { c.tools = v.split(","); chosen = true },
+                    "--image" => c.image = v,
+                    _ => c.resume = v,
+                }
+            },
+            _ => { c.problem = "Unknown option $a. Try --help."; break },
+        }
+    }
+    c.prompt = std.text.join(words," ")
+    if !c.save && c.resume != "" { c.problem = "Cannot resume with --no-session." }
+    if c.rounds == 0 || c.rounds > 512 || c.timeout == 0 || c.timeout > 86400 { c.problem = "Use 1–512 tool rounds and 1–86400 seconds." }
+    if !["text","json","rpc"].to_vec().contains(c.output) { c.problem = "Unknown output mode." }
+    if !["fullscreen","regular"].to_vec().contains(c.prefs.mode) { c.problem = "Choose fullscreen or regular." }
+    if c.readonly && c.shell { c.problem = "Cannot enable shell in read-only mode." }
+    if c.shell && !chosen { c.tools.push("bash") }
+    if c.readonly && !chosen { c.tools = ["read","ls"] }
+    let allowed = Vec.new<str>()
+    for name in c.tools {
+        if !["read","ls","edit","write","bash"].to_vec().contains(name) { c.problem = "Unknown tool: $name" }
+        if name == "bash" && !c.shell { c.problem = "Bash requires --allow-shell." }
+        if c.readonly && name != "read" && name != "ls" { c.problem = "Conflicting tools in read-only mode." }
+        if !allowed.contains(name) { allowed.push(name.clone()) }
+    }
+    c.tools = allowed
+    if Posix.tty() == 0 || c.output != "text" { c.print = true }
+    c
+}
