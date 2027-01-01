@@ -126,7 +126,7 @@ def build(repo):
             sys.exit("Unexpected executable version.")
         tag = "v" + version.removeprefix("pi-blood ")
         run("codesign", "--verify", "--strict", binary)
-        run("lipo", "-verify_arch", "arm64", binary)
+        run("lipo", binary, "-verify_arch", "arm64")
         if not re.search(r"\bminos 15\.0\b", run("otool", "-l", binary, capture=True)):
             sys.exit("Check the macOS deployment target before packaging.")
         for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
