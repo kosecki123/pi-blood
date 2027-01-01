@@ -1,0 +1,218 @@
+namespace piblood
+
+struct Draft { text: str = "", cursor: u64 = 0 }
+struct Editor {
+    text: str = ""
+    cursor: u64 = 0
+    undo: Vec<Draft> = []
+    kills: Vec<str> = []
+    yank: u64 = 0
+    history: Vec<str> = []
+    browse: u64 = 0
+    draft: str = ""
+    mark: u64 = std.u64.MAX
+    seek: str = ""
+}
+
+fn clean(s: str) -> str { std.text.escape_term_hazards(s) }
+fn printable(s: str) -> str {
+    let out = ""
+    for ch in s.chars() {
+        if ch == 10 { out.push("\n") }
+        else if ch == 9 { out.push("    ") }
+        else if !std.text.is_term_hazard(ch) { std.text.push_char(mut out,ch) }
+    }
+    out
+}
+
+fn prev(s: str, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.prev_grapheme(s,at) }
+}
+fn next(s: str, at: u64) -> u64 {
+    if at >= s.len() { s.len() } else { std.text.next_grapheme(s,at) }
+}
+fn word_left(s: str, at: u64) -> u64 {
+    let i = at
+    loop {
+        if i == 0 || s.byte(i-1) > 32 { break }
+        i = i-1
+    }
+    loop {
+        if i == 0 || s.byte(i-1) <= 32 { break }
+        i = prev(s,i)
+    }
+    i
+}
+fn word_right(s: str, at: u64) -> u64 {
+    let i = at
+    loop {
+        if i >= s.len() || s.byte(i) > 32 { break }
+        i = i+1
+    }
+    loop {
+        if i >= s.len() || s.byte(i) <= 32 { break }
+        i = next(s,i)
+    }
+    i
+}
+fn line_start(s: str, at: u64) -> u64 {
+    let n: Option<u64> = try std.text.rfind(head(s,at),"\n")
+    if n is .Some(i) { i+1 } else { 0 }
+}
+fn line_end(s: str, at: u64) -> u64 {
+    s.find_from("\n",at) ?? s.len()
+}
+fn put(mut ed: Editor, value: str) {
+    ed.text = printable(value)
+    ed.cursor = ed.text.len()
+    ed.mark = std.u64.MAX
+}
+fn snapshot(mut ed: Editor) {
+    let max: u64 = if ed.text.len() > 8192 { 4 } else { 80 }
+    if ed.undo.len() >= max { let _ = ed.undo.try_remove(0) }
+    ed.undo.push(Draft {text:ed.text.clone(),cursor:ed.cursor})
+}
+fn replace_range(mut ed: Editor, a: u64, b: u64, text: str) {
+    if a > b || b > ed.text.len() || ed.text.len()-(b-a)+text.len() > 1048576 { return }
+    snapshot(mut ed)
+    ed.text = "${head(ed.text,a)}$text${tail(ed.text,b)}"
+    ed.cursor = a+text.len()
+    ed.mark = std.u64.MAX
+    ed.browse = 0
+}
+fn insert(mut ed: Editor, text: str) {
+    let a = if ed.mark <= ed.text.len() { ed.mark } else { ed.cursor }
+    let b = ed.cursor
+    replace_range(mut ed,std.num.min(a,b),std.num.max(a,b),text)
+}
+fn selected(ed: Editor) -> str {
+    if ed.mark > ed.text.len() { return "" }
+    cut(ed.text,std.num.min(ed.cursor,ed.mark),std.num.max(ed.cursor,ed.mark))
+}
+fn kill_range(mut ed: Editor, a: u64, b: u64) {
+    if b <= a { return }
+    if ed.kills.len() >= 12 { let _ = ed.kills.try_remove(0) }
+    ed.kills.push(cut(ed.text,a,b))
+    replace_range(mut ed,a,b,"")
+}
+fn browse(mut ed: Editor, older: bool) {
+    if older {
+        if ed.browse >= ed.history.len() { return }
+        if ed.browse == 0 { ed.draft = ed.text.clone() }
+        ed.browse = ed.browse+1
+    } else {
+        if ed.browse == 0 { return }
+        ed.browse = ed.browse-1
+    }
+    let value = if ed.browse == 0 { ed.draft.clone() } else { ed.history[ed.history.len()-ed.browse].clone() }
+    put(mut ed,value)
+}
+fn vertical(mut ed: Editor, up: bool) {
+    let a = line_start(ed.text,ed.cursor)
+    let b = line_end(ed.text,ed.cursor)
+    if (up && a == 0) || (!up && b == ed.text.len()) { browse(mut ed,up); return }
+    let col = cut(ed.text,a,ed.cursor).str_width()
+    let i = if up { line_start(ed.text,a-1) } else { b+1 }
+    let end = line_end(ed.text,i)
+    let width: u64 = 0
+    loop {
+        if i >= end { break }
+        let j = next(ed.text,i)
+        width = width + ed.text[i..j].str_width()
+        if width > col { break }
+        i = j
+    }
+    ed.cursor = i
+}
+fn edit_key(mut ed: Editor, key: str, text: str) {
+    let i = ed.cursor
+    if ed.seek != "" {
+        if text != "" {
+            if ed.seek == "forward" { ed.cursor = ed.text.find_from(text,next(ed.text,i)) ?? i }
+            else { ed.cursor = std.text.rfind(head(ed.text,i),text) ?? i }
+        }
+        ed.seek = ""
+        return
+    }
+    if key == "text" || key == "paste" {
+        insert(mut ed,printable(text.replace("\r\n","\n").replace("\r","\n")))
+        return
+    }
+    if key == "backspace" || key == "delete" {
+        if ed.mark <= ed.text.len() && ed.mark != i { insert(mut ed,""); return }
+    }
+    if key.starts_with("shift+") {
+        if ed.mark > ed.text.len() { ed.mark = i }
+    } else { ed.mark = std.u64.MAX }
+    match key {
+        "left" | "shift+left" | "ctrl+b" => ed.cursor = prev(ed.text,i),
+        "right" | "shift+right" | "ctrl+f" => ed.cursor = next(ed.text,i),
+        "alt+left" | "ctrl+left" | "alt+b" => ed.cursor = word_left(ed.text,i),
+        "alt+right" | "ctrl+right" | "alt+f" => ed.cursor = word_right(ed.text,i),
+        "home" | "ctrl+a" | "shift+home" => ed.cursor = line_start(ed.text,i),
+        "end" | "ctrl+e" | "shift+end" => ed.cursor = line_end(ed.text,i),
+        "ctrl+]" => ed.seek = "forward",
+        "ctrl+alt+]" => ed.seek = "backward",
+        "up" => vertical(mut ed,true),
+        "down" => vertical(mut ed,false),
+        "backspace" => { let a = prev(ed.text,i); replace_range(mut ed,a,i,"") },
+        "delete" | "ctrl+d" => { let b = next(ed.text,i); replace_range(mut ed,i,b,"") },
+        "ctrl+w" | "alt+backspace" => { let a = word_left(ed.text,i); kill_range(mut ed,a,i) },
+        "alt+d" | "alt+delete" => { let b = word_right(ed.text,i); kill_range(mut ed,i,b) },
+        "ctrl+u" => { let a = line_start(ed.text,i); kill_range(mut ed,a,i) },
+        "ctrl+k" => { let b = line_end(ed.text,i); kill_range(mut ed,i,b) },
+        "ctrl+y" => {
+            if !ed.kills.is_empty() {
+                ed.yank = ed.kills.len()-1
+                let val = ed.kills[ed.yank].clone()
+                insert(mut ed,val)
+            }
+        },
+        "alt+y" => {
+            if ed.yank < ed.kills.len() && head(ed.text,i).ends_with(ed.kills[ed.yank]) {
+                let a = i-ed.kills[ed.yank].len()
+                ed.yank = if ed.yank == 0 { ed.kills.len()-1 } else { ed.yank-1 }
+                let val = ed.kills[ed.yank].clone()
+                replace_range(mut ed,a,i,val)
+            }
+        },
+        "ctrl+-" => {
+            let old: Option<Draft> = try ed.undo.pop()
+            if old is .Some(d) { ed.text = d.text.clone(); ed.cursor = d.cursor }
+        },
+        "ctrl+j" | "shift+enter" => insert(mut ed,"\n"),
+        _ => {},
+    }
+}
+
+fn submitted(mut ed: Editor) -> str {
+    let value = ed.text.clone()
+    if value != "" && (ed.history.is_empty() || ed.history[ed.history.len()-1] != value) {
+        if ed.history.len() >= 300 { let _ = ed.history.try_remove(0) }
+        ed.history.push(value.clone())
+    }
+    ed.browse = 0
+    ed.undo.clear()
+    ed.draft = ""
+    put(mut ed,"")
+    value
+}
+
+test "editor uses graphemes, selection, undo and history" {
+    let ed = Editor {}
+    edit_key(mut ed,"paste","abc\nę🩸")
+    edit_key(mut ed,"left","")
+    edit_key(mut ed,"backspace","")
+    assert ed.text == "abc\n🩸"
+    edit_key(mut ed,"ctrl+-","")
+    assert ed.text == "abc\nę🩸"
+    edit_key(mut ed,"shift+left","")
+    assert selected(ed) == "ę"
+    edit_key(mut ed,"text","e")
+    assert submitted(mut ed) == "abc\ne🩸"
+    put(mut ed,"draft")
+    edit_key(mut ed,"up","")
+    assert ed.text == "abc\ne🩸"
+    edit_key(mut ed,"down","")
+    assert ed.text == "draft"
+}

@@ -1,0 +1,146 @@
+namespace piblood
+
+struct Key { name: str, text: str = "", x: u64 = 0, y: u64 = 0 }
+struct Decoder {
+    raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    since: u64 = 0
+    paste: bool = false
+}
+
+fn letter(b: u8) -> str {
+    if b < 1 || b > 26 { return "" }
+    let abc = "abcdefghijklmnopqrstuvwxyz"
+    cut(abc,b.to_u64()-1,b.to_u64())
+}
+fn control(b: u8) -> str {
+    match b {
+        9 => "tab", 13 => "enter", 127 | 8 => "backspace", 27 => "escape",
+        31 => "ctrl+-", 29 => "ctrl+]", _ => "ctrl+${letter(b)}",
+    }
+}
+fn csi(seq: str) -> Key {
+    if seq.starts_with("<") && (seq.ends_with("M") || seq.ends_with("m")) {
+        let parts = cut(seq,1,seq.len()-1).split(";")
+        if parts.len() == 3 {
+            let button = std.num.parse_u64(parts[0]) ?? 0
+            let name = if button == 64 { "wheel-up" } else if button == 65 { "wheel-down" }
+                else if seq.ends_with("m") { "release" } else if button == 32 { "drag" } else { "click" }
+            return Key {name,x:std.num.parse_u64(parts[1]) ?? 0,y:std.num.parse_u64(parts[2]) ?? 0}
+        }
+    }
+    let name = match seq {
+        "A" => "up", "B" => "down", "C" => "right", "D" => "left",
+        "H" | "1~" | "7~" => "home", "F" | "4~" | "8~" => "end",
+        "Z" | "9;2u" => "shift+tab", "3~" | "3;2~" => "delete",
+        "5~" | "5;5~" => "pageUp", "6~" | "6;5~" => "pageDown",
+        "1;3A" => "alt+up", "1;3B" => "alt+down",
+        "1;3C" => "alt+right", "1;3D" => "alt+left",
+        "1;5C" => "ctrl+right", "1;5D" => "ctrl+left",
+        "1;5A" | "1;6A" => "ctrl+up", "1;5B" | "1;6B" => "ctrl+down",
+        "1;5H" => "ctrl+home", "1;5F" => "ctrl+end",
+        "1;2C" => "shift+right", "1;2D" => "shift+left",
+        "1;2H" => "shift+home", "1;2F" => "shift+end",
+        "13;2u" | "27;2;13~" => "shift+enter", "13;3u" | "27;3;13~" => "alt+enter",
+        "13u" => "enter", "27u" => "escape", "127u" | "127;2u" => "backspace",
+        "127;5u" => "ctrl+backspace", "3;3~" => "alt+delete",
+        "102;6u" | "70;6u" => "ctrl+shift+f", "103;6u" => "ctrl+shift+g",
+        "112;6u" => "ctrl+shift+p", "111;6u" => "ctrl+shift+o",
+        "200~" => "paste-start", "201~" => "paste-end",
+        _ => "",
+    }
+    if name == "" && seq.ends_with("u") {
+        let parts = head(seq,seq.len()-1).split(";")
+        if parts.len() == 2 {
+            let code = std.num.parse_u64(parts[0]) ?? 0
+            if code >= 97 && code <= 122 {
+                let prefix = if parts[1] == "5" { "ctrl+" } else if parts[1] == "3" { "alt+" } else { "" }
+                if prefix != "" { return Key {name:"$prefix${letter((code-96).to_u8())}"} }
+            }
+        }
+    }
+    Key {name}
+}
+fn parse_keys(mut d: Decoder, data: [u8], now: u64) -> Vec<Key> {
+    let keys = Vec.new<Key>()
+    if data.len() > 0 { d.since = now; d.raw.push_bytes(data) }
+    if d.raw.len() == 0 { return keys }
+    let text: Option<str> = try d.raw.to_str()
+    if text.is_none() && now-d.since < 60 && d.raw.len() < 1100000 { return keys }
+    let wire = text ?? std.text.from_utf8_lossy(d.raw.view_of())
+    let i: u64 = 0
+    loop {
+        if i >= wire.len() { break }
+        if d.paste {
+            let pos: Option<u64> = try wire.find_from("\x1b[201~",i)
+            let .Some(j) = pos else {
+                if wire.len() > 1048576 {
+                    keys.push(Key {name:"paste-large"})
+                    i = wire.len()-std.num.min(wire.len(),5)
+                    i = wire.floor_char_boundary(i)
+                }
+                break
+            }
+            keys.push(Key {name:"paste",text:cut(wire,i,j)})
+            d.paste = false
+            i = j+6
+            continue
+        }
+        let b = wire.byte(i)
+        if b == 27 {
+            if i+1 >= wire.len() {
+                if now-d.since < 32 { break }
+                keys.push(Key {name:"escape"})
+                i = i+1
+                continue
+            }
+            let ch = wire.byte(i+1)
+            if ch == 91 || ch == 79 {
+                let j = i+2
+                loop {
+                    if j >= wire.len() || j-i > 80 || (wire.byte(j) >= 64 && wire.byte(j) <= 126) { break }
+                    j = j+1
+                }
+                if j >= wire.len() {
+                    if now-d.since < 100 { break }
+                    i = wire.len()
+                    break
+                }
+                let k = csi(cut(wire,i+2,j+1))
+                if k.name == "paste-start" { d.paste = true }
+                else if k.name != "" { keys.push(k) }
+                i = wire.floor_char_boundary(j+1)
+                continue
+            }
+            let name = if ch == 13 || ch == 10 { "alt+enter" }
+                else if ch == 127 { "alt+backspace" } else if ch == 29 { "ctrl+alt+]" }
+                else { "alt+${cut(wire,i+1,next(wire,i+1))}" }
+            keys.push(Key {name})
+            i = next(wire,i+1)
+            continue
+        }
+        if b < 32 || b == 127 {
+            keys.push(Key {name:control(b)})
+            i = i+1
+            continue
+        }
+        let j = i+1
+        loop {
+            if j >= wire.len() || wire.byte(j) < 32 || wire.byte(j) == 127 { break }
+            j = j+1
+        }
+        keys.push(Key {name:"text",text:cut(wire,i,j)})
+        i = j
+    }
+    d.raw.clear()
+    if i < wire.len() { d.raw.push_str(tail(wire,i)) }
+    keys
+}
+
+test "escape, enhanced keys and bracketed paste are framed" {
+    let d = Decoder {}
+    let keys = parse_keys(mut d,"one\x1b[13;2u\x1b[200~do\r",1)
+    assert keys.len() == 2 && keys[1].name == "shift+enter"
+    let paste = parse_keys(mut d,"not submit\x1b[201~\x1b",5)
+    assert paste.len() == 1 && paste[0].text == "do\rnot submit"
+    assert parse_keys(mut d,"",50)[0].name == "escape"
+}

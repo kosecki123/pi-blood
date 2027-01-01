@@ -44,19 +44,19 @@ Build a coding agent that can fix a failing test from the command line, then giv
 
 ## T1 · Interactive shell in Blood
 
-- [ ] **T01 — Own the terminal lifecycle.** Enter interactive mode only with terminal input and output unless one-shot mode was requested. Restore echo, cursor, screen and input mode after exit, Ctrl+C, suspension and handled errors. Test through a pseudo-terminal.
-- [ ] **T02 — Render the screen.** Build a cell-width-aware renderer with incremental redraws, resize handling, fullscreen and regular scrollback modes. Snapshot narrow windows, wrapped code, wide characters, emoji and combining marks. Escape untrusted terminal control sequences.
-- [ ] **T03 — Build the editor.** Support cursor movement, deletion, undo, history, multiline input, bracketed paste and an external editor. Enter sends, Shift+Enter adds a line and Ctrl+G opens the configured editor. Verify pasted newlines never submit automatically.
-- [ ] **T04 — Stream the transcript.** Render prompts, partial Markdown, code, errors and tool activity above the editor. Show loaded resources, folder, session, model, context and usage. Show subscription limits when reported and omit API cost estimates. Keep input responsive during long tool output.
-- [ ] **T05 — Run the first interactive demo.** Launch `pi-blood`, complete H11 interactively, resize mid-stream, ask a follow-up and exit. Compare the resulting files and session with the headless run. Confirm the parent shell still accepts input normally.
+- [x] **T01 — Own the terminal lifecycle.** Enter interactive mode only with terminal input and output unless one-shot mode was requested. Restore echo, cursor, screen and input mode after exit, Ctrl+C, suspension and handled errors. Test through a pseudo-terminal.
+- [x] **T02 — Render the screen.** Build a cell-width-aware renderer with incremental redraws, resize handling, fullscreen and regular scrollback modes. Snapshot narrow windows, wrapped code, wide characters, emoji and combining marks. Escape untrusted terminal control sequences.
+- [x] **T03 — Build the editor.** Support cursor movement, deletion, undo, history, multiline input, bracketed paste and an external editor. Enter sends, Shift+Enter adds a line and Ctrl+G opens the configured editor. Verify pasted newlines never submit automatically.
+- [x] **T04 — Stream the transcript.** Render prompts, partial Markdown, code, errors and tool activity above the editor. Show loaded resources, folder, session, model, context and usage. Show subscription limits when reported and omit API cost estimates. Keep input responsive during long tool output.
+- [x] **T05 — Run the first interactive demo.** Launch `pi-blood`, complete H11 interactively, resize mid-stream, ask a follow-up and exit. Compare the resulting files and session with the headless run. Confirm the parent shell still accepts input normally.
 
 ## T2 · Daily coding
 
-- [ ] **T06 — Inspect work.** Render highlighted code, edit diffs, command status and truncated output. Ctrl+O expands tool output and Ctrl+T toggles Codex reasoning summaries when available. Scrolling must retain the reader’s position during streaming.
-- [ ] **T07 — Steer active runs.** Enter queues guidance for the next response after current tools finish. Alt+Enter queues a follow-up after the task. Alt+Up restores queued input. Escape cancels and returns unsent messages to the editor. Prove ordering with a delayed tool fixture.
-- [ ] **T08 — Complete prompts and commands.** Implement slash-command search, @ file search, Tab path completion and keyboard selection. Test spaces, Unicode paths, deep folders, no matches and cancellation without losing the draft.
-- [ ] **T09 — Control models and preferences.** Connect /login and /logout to H04. Limit /model to subscription-accessible Codex models and /thinking to supported levels. Expose preferences through /settings. Support Ctrl+L and Shift+Tab. Verify a model or reasoning-level change affects the next request, persists as configured and never puts credentials in history.
-- [ ] **T10 — Navigate sessions.** Implement /new, /resume, /name, /session, /tree, /fork, /clone and /compact. Branch from an older message, restart and verify both branches remain independently navigable.
+- [x] **T06 — Inspect work.** Render highlighted code, edit diffs, command status and truncated output. Ctrl+O expands tool output and Ctrl+T toggles Codex reasoning summaries when available. Scrolling must retain the reader’s position during streaming.
+- [x] **T07 — Steer active runs.** Enter queues guidance for the next response after current tools finish. Alt+Enter queues a follow-up after the task. Alt+Up restores queued input. Escape cancels and returns unsent messages to the editor. Prove ordering with a delayed tool fixture.
+- [x] **T08 — Complete prompts and commands.** Implement slash-command search, @ file search, Tab path completion and keyboard selection. Test spaces, Unicode paths, deep folders, no matches and cancellation without losing the draft.
+- [x] **T09 — Control models and preferences.** Connect /login and /logout to H04. Limit /model to subscription-accessible Codex models and /thinking to supported levels. Expose preferences through /settings. Support Ctrl+L and Shift+Tab. Verify a model or reasoning-level change affects the next request, persists as configured and never puts credentials in history.
+- [x] **T10 — Navigate sessions.** Implement /new, /resume, /name, /session, /tree, /fork, /clone and /compact. Branch from an older message, restart and verify both branches remain independently navigable.
 - [ ] **T11 — Complete the daily workflow.** Run a command with ! and include its output in context. Repeat with !! and verify the next model request excludes it. Apply the shell policy to both. Test a full session with file selection, a fix, steering, a reasoning-level change and a resumed branch.
 
 ## T3 · Full TUI

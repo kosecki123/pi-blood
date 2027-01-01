@@ -1,0 +1,214 @@
+namespace piblood
+
+fn dimensions(mut u: Ui) needs { Posix } {
+    let x = std.num.clamp(Posix.size(0).to_u64(),1,1000)
+    let y = std.num.clamp(Posix.size(1).to_u64(),1,500)
+    if x != u.screen.cols || y != u.screen.rows {
+        if u.screen.scroll > 0 { u.screen.anchor = u.screen.offset }
+        u.screen.cols = x
+        u.screen.rows = y
+        u.screen.last.clear()
+        invalidate(mut u)
+    }
+}
+
+fn enter(mut u: Ui, c: Config) -> bool needs { Host } {
+    if Posix.term(1) != 0 { return false }
+    u.screen.full = c.prefs.mode == "fullscreen"
+    u.screen.mono = env("NO_COLOR") != "" || env("TERM") == "dumb"
+    u.screen.active = true
+    dimensions(mut u)
+    let start = if u.screen.full { "\x1b[?1049h\x1b[2J" } else { std.text.repeat("\n",u.screen.rows-1) }
+    write_out("$start\x1b[?2004h\x1b[>1u")
+    if u.screen.mouse && u.screen.full { write_out("\x1b[?1002h\x1b[?1006h") }
+    u.screen.last.clear()
+    u.dirty = true
+    true
+}
+fn leave(mut u: Ui) needs { Host } {
+    if !u.screen.active { return }
+    write_out("\x1b[0m\x1b[?25h\x1b[<u\x1b[?2004l\x1b[?1002l\x1b[?1006l")
+    if u.screen.full { write_out("\x1b[?1049l") }
+    else { write_out("\x1b[${u.screen.rows};1H\r\n") }
+    let _ = Posix.term(0)
+    u.screen.active = false
+}
+
+fn editor_rows(ed: Editor, w: u64) -> (Vec<str>,u64,u64) {
+    let parts = Vec.new<str>()
+    let y: u64 = 0
+    let x: u64 = 0
+    let at: u64 = 0
+    for raw in ed.text.split("\n") {
+        let wrapped = split_width(raw,w)
+        for segment in wrapped {
+            if ed.cursor >= at && ed.cursor <= at+segment.len() {
+                y = parts.len()
+                x = segment[0..ed.cursor-at].str_width()
+            }
+            parts.push(segment.clone())
+            at = at + segment.len()
+        }
+        if !parts.is_empty() && parts[parts.len()-1].str_width() >= w {
+            if ed.cursor == at { y = parts.len(); x = 0 }
+            parts.push("")
+        }
+        at = at+1
+    }
+    if parts.is_empty() { parts.push("") }
+    (parts,y,x)
+}
+
+fn cursor_pos(row: u64, col: u64) -> str { "\x1b[${row+1};${col+1}H" }
+
+fn draw_rows(mut screen: Screen, rows: Vec<str>, y: u64, x: u64, advance: u64) needs { std.sys.Stdio } {
+    let buf = "\x1b[?25l"
+    if advance > 0 && !screen.full && !screen.last.is_empty() {
+        buf.push("${cursor_pos(screen.rows-1,0)}${std.text.repeat("\n",std.num.min(advance,screen.rows))}")
+        screen.last.clear()
+    }
+    for i in 0..std.num.min(screen.rows,rows.len()) {
+        if i < screen.last.len() && screen.last[i] == rows[i] { continue }
+        buf.push("${cursor_pos(i,0)}\x1b[0m\x1b[2K${rows[i]}")
+    }
+    buf.push("\x1b[0m${cursor_pos(std.num.min(y,screen.rows-1),std.num.min(x,screen.cols-1))}\x1b[?25h")
+    write_out(buf)
+    screen.last = rows.clone()
+}
+
+fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
+    u.dirty = false
+    let h = u.screen.rows
+    let cols = u.screen.cols
+    if cols < 16 || h < 8 {
+        let tiny = Vec.filled<str>(h,"")
+        tiny[0] = clip("Resize terminal",cols)
+        draw_rows(mut u.screen,tiny,0,0,0)
+        return
+    }
+    let theme = if u.screen.mono { "mono" } else { c.prefs.theme.clone() }
+    let w = cols-2
+    let textw = w-2
+    let lines = Vec.new<str>()
+    let title = if c.readonly { "read only" } else if c.shell && c.tools.contains("bash") { "shell enabled" }
+        else if c.tools.is_empty() { "chat only" } else if c.tools.contains("write") || c.tools.contains("edit") { "file edits" } else { "restricted" }
+    let folder = clean(c.root)
+    let tag = if w > 42 { "π  pi-blood" } else { "π" }
+    let right = if w > 36 { "  $title" } else { "" }
+    let rest = w-tag.str_width()
+    lines.push(" ${paint(tag,"brand",theme)}${paint(pair("   $folder",right,rest),"quiet",theme)}")
+    lines.push(" ${paint(std.text.repeat("─",w),"line",theme)}")
+    let (edrows,cy,cx) = editor_rows(u.ed,textw)
+    let editor_h = std.num.min(edrows.len(), std.num.max(h/4,1))
+    let first = if cy >= editor_h { cy+1-editor_h } else { 0 }
+    let menu = u.menu.name != ""
+    let list_h = if menu { std.num.min(std.num.min(u.menu.items.len(),8),(h-6-editor_h)/2) } else { 0 }
+    let body_h = h-5-editor_h-list_h
+    let old_total = u.screen.total
+    for j in u.screen.frozen..u.log.len() {
+        push_block(mut u.screen.rendered,u.log[j],textw,u.expanded,u.thoughts)
+    }
+    u.screen.frozen = u.log.len()
+    let live = Vec.new<Row>()
+    if u.log.is_empty() && !e.busy && !u.busy_job.active {
+        live.push(Row {text:""})
+        live.push(Row {text:clip("Start a conversation",textw),style:"bold"})
+        live.push(Row {text:clip("Type a task or use @ to add a file path.",textw),style:"quiet"})
+        live.push(Row {text:""})
+        if body_h > 8 {
+            for tip in [" /         Commands", " Ctrl+L    Choose model", " Ctrl+J    New line", " Ctrl+D    Exit"] {
+                live.push(Row {text:clip(tip,textw),style:"quiet"})
+            }
+            if c.sources.len() > 0 {
+                live.push(Row {text:""})
+                live.push(Row {text:clip("Loaded ${clean(std.text.join(c.sources,", "))}",textw),style:"tool"})
+            }
+        }
+    }
+    if u.thoughts && u.thinking != "" { push_block(mut live,Block {tag:"thinking",text:u.thinking.clone()},textw,true,true) }
+    if u.partial != "" { push_block(mut live,Block {tag:"assistant",text:u.partial.clone()},textw,true,true) }
+    if u.tool != "" { push_block(mut live,Block {tag:"working",text:head(u.output,16000),title:"… ${u.tool}"},textw,true,false) }
+    let committed = u.screen.rendered.len()
+    let total = committed + live.len()
+    u.screen.total = total
+    let maxscroll = if total > body_h { total-body_h } else { 0 }
+    if u.screen.scroll > 0 && total > old_total { u.screen.scroll = u.screen.scroll + total-old_total }
+    if u.screen.anchor != std.u64.MAX {
+        u.screen.scroll = maxscroll-std.num.min(maxscroll,u.screen.anchor)
+        u.screen.anchor = std.u64.MAX
+    }
+    u.screen.scroll = std.num.min(u.screen.scroll,maxscroll)
+    let offset = maxscroll-u.screen.scroll
+    u.screen.offset = offset
+    u.screen.height = body_h
+    for i in 0..body_h {
+        let idx = offset+i
+        if idx >= total { lines.push(""); continue }
+        let row = if idx < committed { u.screen.rendered[idx].clone() } else { live[idx-committed].clone() }
+        let chosen = u.screen.mark != std.u64.MAX && idx >= std.num.min(u.screen.mark,u.screen.focus) && idx <= std.num.max(u.screen.mark,u.screen.focus)
+        if chosen || (u.searching && u.search != "" && matches(row.text,u.search)) {
+            lines.push("  ${paint(row.text,"active",theme)}")
+        } else { lines.push("  ${rich(row,theme)}") }
+    }
+    let status = u.status.clone()
+    if e.busy || u.busy_job.active {
+        let elapsed = (Posix.now()-u.started)/1000
+        let dots = ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"]
+        let spin = dots[(Posix.now()/100)%10].clone()
+        let what = if u.tool != "" { "Running tool" } else if e.inspect { "Loading models" } else if u.partial != "" { "Writing" } else { "Working" }
+        let queue = e.steering.len()+u.follow.len()
+        status = "$spin $what  ${elapsed}s    Esc stop"
+        if queue > 0 { status.push("    $queue queued · Alt+↑ restore") }
+    }
+    if u.screen.scroll > 0 { status = "$status · ↑ ${u.screen.scroll} lines above latest    Ctrl+End to follow" }
+    if u.image != "" { status = "▧  ${u.image}    /detach to remove · $status" }
+    if menu {
+        let hint = if u.menu.name == "Label" || u.menu.name == "Rename" { "Enter to save" }
+            else if u.menu.items.is_empty() { "No matches · Esc close" } else { "↑↓ select  ↵ choose  Esc close" }
+        status = "${u.menu.name}   ${u.menu.query}    $hint"
+    }
+    if u.searching { status = "Find: ${u.search}" }
+    let status_style = if menu || u.searching { "heading" } else if u.status.starts_with("Error") { "red" } else { "quiet" }
+    lines.push(" ${paint(clip(clean(status),w),status_style,theme)}")
+    let y = lines.len() + cy - first
+    for j in first..first+editor_h {
+        let marker = if j == 0 { "› " } else { "│ " }
+        let empty = u.ed.text == "" && j == 0 && !menu && !u.searching
+        let prompt = if empty {
+            paint(clip(if e.busy { "Steer with Enter, queue with Alt+Enter" } else { "Ask Pi…" },textw),"quiet",theme)
+        } else if u.ed.mark != std.u64.MAX { paint(edrows[j],"active",theme) }
+        else { edrows[j].clone() }
+        lines.push(" ${paint(marker,"brand",theme)}$prompt")
+    }
+    u.screen.menu_top = lines.len()
+    let mstart = if list_h > 0 && u.menu.index >= list_h { u.menu.index+1-list_h } else { 0 }
+    u.screen.menu_first = mstart
+    for i in 0..list_h {
+        let k = mstart+i
+        let choice = u.menu.items[k].clone()
+        let label = clean(choice.label)
+        let detail = clean(choice.detail)
+        let style = if k == u.menu.index { "active" } else { "quiet" }
+        lines.push(" ${paint(pair(" $label","  $detail ",w),style,theme)}")
+    }
+    lines.push(" ${paint(std.text.repeat("─",w),"line",theme)}")
+    let model = if c.prefs.model != "" { c.prefs.model.clone() } else if e.model != "" { e.model.clone() }
+        else if u.last_model != "" { u.last_model.clone() } else { "ChatGPT · default" }
+    let level = if c.prefs.effort == "" { "" } else { " · ${c.prefs.effort}" }
+    let usage = if e.window > 0 { "${std.num.min(e.used,1000000000)*100/e.window}% context · " } else { "" }
+    let limits = if e.limits == "" || w < 93 { "" } else { " · ${e.limits}" }
+    let suffix = "$usage${e.tokens} tokens$limits"
+    lines.push(" ${paint(pair(clean("$model$level"),clean(suffix),w),"quiet",theme)}")
+    let advance = if offset > u.screen.pushed && u.screen.scroll == 0 { offset-u.screen.pushed } else { 0 }
+    u.screen.pushed = std.num.max(offset,u.screen.pushed)
+    let cursor_y = if u.searching || (menu && u.menu.name != "Commands" && u.menu.name != "Files") { y-1 } else { y }
+    let cursor_x = if u.searching { 7+u.search.str_width() } else if cursor_y != y { 4+u.menu.name.str_width()+u.menu.query.str_width() } else { 3+cx }
+    draw_rows(mut u.screen,lines,cursor_y,cursor_x,advance)
+}
+
+test "multi-line editor maps byte cursor to terminal cells" {
+    let ed = Editor {}
+    put(mut ed,"abcd界\nę🩸")
+    let (rows,y,x) = editor_rows(ed,4)
+    assert rows.len() == 3 && y == 2 && x == 3
+}

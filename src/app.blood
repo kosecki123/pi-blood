@@ -1,0 +1,321 @@
+namespace piblood
+
+struct App {
+    c: Config
+    session: Session
+    e: Engine = Engine {}
+    u: Ui = Ui {}
+}
+
+fn busy(a: App) -> bool { a.e.busy || a.u.busy_job.active }
+
+fn notify(mut a: App, what: str) {
+    a.u.status = what.clone()
+    a.u.dirty = true
+}
+fn report(mut a: App, title: str, text: str) {
+    add_block(mut a.u,"info",text,title,false)
+    a.u.screen.scroll = 0
+}
+fn save_session(mut a: App) needs { Host } {
+    if !remember(a.c,mut a.session) { notify(mut a,"Error saving session. Check for another writer.") }
+}
+
+fn launch(mut a: App, prompt: str, inspect: bool) needs { Host } {
+    if busy(a) { return }
+    a.u.started = Posix.now()
+    a.u.status = ""
+    a.u.partial = ""
+    a.u.output = ""
+    a.u.thinking = ""
+    a.u.tool = ""
+    a.u.screen.scroll = 0
+    a.u.dirty = true
+    a.e = begin(a.c,mut a.session,prompt,a.u.image,inspect)
+    if !inspect {
+        if a.u.image == "[clipboard PNG]" { a.e.clipboard_png = a.u.draft_image.clone() }
+        a.u.image = ""
+        a.u.draft_image = ""
+    }
+}
+
+fn event_ui(mut u: Ui, ev: Event) {
+    u.dirty = true
+    match ev.kind {
+        .Begin | .Steering => add_block(mut u,"user",ev.text,"",false),
+        .Model => u.last_model = ev.text.clone(),
+        .Text => u.partial.push(ev.text),
+        .Reasoning => u.thinking.push(ev.text),
+        .Call => {
+            u.tool = tool_title(ev.name,ev.args)
+            u.output = ""
+        },
+        .Output => u.output.push(ev.text),
+        .Result => {
+            let title = u.tool.clone()
+            add_block(mut u,"tool",ev.text,title,ev.failed)
+            u.output = ""
+            u.tool = ""
+        },
+        .Answer => {
+            if u.thinking != "" {
+                let text = u.thinking.clone()
+                add_block(mut u,"thinking",text,"",false)
+                u.thinking = ""
+            }
+            add_block(mut u,"assistant",ev.text,"",false)
+            u.partial = ""
+        },
+        .Error => {
+            if u.partial != "" {
+                let partial = u.partial.clone()
+                add_block(mut u,"assistant",partial,"",false)
+            }
+            add_block(mut u,"error",ev.text,"",true)
+            u.partial = ""
+            u.output = ""
+            u.tool = ""
+            u.thinking = ""
+        },
+        .Done => {
+            u.status = if ev.failed { "Stopped · review the transcript" } else { "Ready" }
+        },
+        .Usage => {},
+    }
+}
+
+fn restore_queue(mut a: App) {
+    let messages = Vec.new<str>()
+    if a.e.steering_sent && a.e.busy {
+        for i in 1..a.e.steering.len() { messages.push(a.e.steering[i].clone()) }
+        a.e.steering = a.e.steering.slice(0,1)
+    } else {
+        for input in a.e.steering { messages.push(input.clone()) }
+        a.e.steering.clear()
+    }
+    for input in a.u.follow { messages.push(input.clone()) }
+    a.u.follow.clear()
+    if messages.is_empty() { return }
+    if a.u.ed.text != "" { messages.push(a.u.ed.text.clone()) }
+    put(mut a.u.ed,std.text.join(messages,"\n"))
+    a.u.dirty = true
+}
+
+fn cancel_ui(mut a: App) needs { Host } {
+    if a.u.busy_job.active {
+        Posix.stop(2)
+        a.u.busy_job.active = false
+        a.u.tool = ""
+        a.u.output = ""
+        notify(mut a,"Command stopped")
+    }
+    if a.e.busy { cancel(mut a.e,a.c,mut a.session) }
+    restore_queue(mut a)
+}
+
+fn start_shell(mut a: App, command: str, private: bool) needs { Host } {
+    if !a.c.shell || !a.c.tools.contains("bash") { notify(mut a,"Shell disabled. Launch with --allow-shell."); return }
+    if busy(a) { notify(mut a,"Wait for the active task before running a command."); return }
+    a.u.busy_job = start_job(command,60)
+    if !a.u.busy_job.active { notify(mut a,"Error starting command"); return }
+    a.u.private = private
+    a.u.started = Posix.now()
+    a.u.tool = command.clone()
+    a.u.output = ""
+}
+
+fn local_tick(mut a: App) needs { Host } {
+    if !a.u.busy_job.active { return }
+    let update = drain_job(mut a.u.busy_job,mut a.e.buf)
+    a.u.output.push(update)
+    if update != "" { a.u.dirty = true }
+    if a.u.busy_job.active { return }
+    let result = job_result(a.u.busy_job)
+    let cmd = a.u.busy_job.command.clone()
+    if a.u.private {
+        add_block(mut a.u,"private",result.text,cmd,!result.ok)
+    } else {
+        add_block(mut a.u,"shell",result.text,cmd,!result.ok)
+        append(mut a.session,"tool",result.text,"bash",new_id(),"{\"command\":${q(cmd)}}",!result.ok)
+        save_session(mut a)
+    }
+    a.u.output = ""
+    a.u.tool = ""
+    notify(mut a,"Command finished")
+}
+
+fn external(mut a: App, args: Vec<str>, mode: i32) -> i32 needs { Host } {
+    leave(mut a.u)
+    let rc = spawn(3,args,mode)
+    if !enter(mut a.u,a.c) { a.u.quit = true }
+    rc
+}
+fn external_editor(mut a: App) needs { Host } {
+    if busy(a) { notify(mut a,"Wait for the current task to finish."); return }
+    let command = env("VISUAL")
+    if command == "" { command = env("EDITOR") }
+    if command == "" { command = "nano" }
+    let tmp = "${a.c.home}/draft-${new_id()}.md"
+    if !mkdir(a.c.home) || !save_text(tmp,a.u.ed.text) { notify(mut a,"Error creating editor buffer"); return }
+    let code = external(mut a,["/bin/sh","-c","exec $command \"$$1\"","editor",tmp.clone()],1)
+    let data: Option<str> = try std.sys.Fs.read_text(tmp)
+    let _ = try std.sys.Fs.remove(tmp)
+    if code == 0 {
+        if data is .Some(v) {
+            snapshot(mut a.u.ed)
+            put(mut a.u.ed,head(v,1048576))
+            return
+        }
+    }
+    notify(mut a,"External editor returned without saving")
+}
+
+fn dispatch_input(mut a: App, follow: bool) needs { Host } {
+    if a.u.ed.text.trim() == "" {
+        if a.u.image == "" { return }
+        put(mut a.u.ed,"Describe the attached image.")
+    }
+    if a.u.busy_job.active || (a.e.busy && a.e.inspect) { notify(mut a,"Wait for the active command."); return }
+    let value = submitted(mut a.u.ed)
+    a.u.menu = Menu {}
+    if a.e.busy {
+        if follow { a.u.follow.push(value) }
+        else { a.e.steering.push(value) }
+        return
+    }
+    if value.starts_with("/") { command(mut a,value); return }
+    if value.starts_with("!!") {
+        let _ = try a.u.ed.history.pop()
+        start_shell(mut a,tail(value,2),true)
+        return
+    }
+    if value.starts_with("!") { start_shell(mut a,tail(value,1),false); return }
+    launch(mut a,value,false)
+}
+
+fn ui_tick(mut a: App) needs { Host } {
+    local_tick(mut a)
+    tick(mut a.e,a.c,mut a.session)
+    let settled = false
+    for ev in a.e.events {
+        event_ui(mut a.u,ev)
+        if ev.kind == .Done { settled = true }
+    }
+    a.e.events.clear()
+    if !settled { return }
+    if a.e.inspect {
+        let which = a.u.model_menu.clone()
+        a.u.model_menu = ""
+        if a.e.code == 0 && which != "" { models_ready(mut a,which) }
+        return
+    }
+    if a.e.code != 0 { restore_queue(mut a); return }
+    if !a.e.steering.is_empty() {
+        let queued = std.text.join(a.e.steering,"\n")
+        launch(mut a,queued,false)
+    } else if !a.u.follow.is_empty() {
+        let queued = a.u.follow.remove(0) ?? ""
+        launch(mut a,queued,false)
+    }
+}
+
+fn scroll(mut u: Ui, up: bool, amount: u64) {
+    if up { u.screen.scroll = std.num.min(u.screen.scroll+amount,u.screen.total) }
+    else { u.screen.scroll = if amount >= u.screen.scroll { 0 } else { u.screen.scroll-amount } }
+    u.dirty = true
+}
+
+fn handle(mut a: App, k: Key) needs { Host } {
+    a.u.dirty = true
+    let name = a.c.prefs.bindings.get(k.name) ?? k.name.clone()
+    if name == "ctrl+z" {
+        leave(mut a.u)
+        Posix.suspend()
+        if !enter(mut a.u,a.c) { a.u.quit = true }
+        return
+    }
+    if overlay_key(mut a,k,name) { return }
+    if name != "ctrl+c" { a.u.ctrlc = 0 }
+    match name {
+        "ctrl+c" => {
+            if busy(a) { cancel_ui(mut a); return }
+            if a.u.ed.mark <= a.u.ed.text.len() || a.u.screen.mark != std.u64.MAX {
+                let picked = selected(a.u.ed)
+                let content = if picked == "" { selection(a.u) } else { picked }
+                a.u.ed.mark = std.u64.MAX
+                a.u.screen.mark = std.u64.MAX
+                copy_text(mut a,content)
+                return
+            }
+            let now = Posix.now()
+            if a.u.ctrlc > 0 && now-a.u.ctrlc < 1200 { a.u.quit = true; return }
+            put(mut a.u.ed,"")
+            a.u.ctrlc = now
+            notify(mut a,"Ctrl+C again to exit")
+        },
+        "ctrl+d" if a.u.ed.text == "" => a.u.quit = true,
+        "escape" => {
+            if busy(a) { cancel_ui(mut a) }
+            else { a.u.screen.scroll = 0; a.u.screen.mark = std.u64.MAX; a.u.ed.mark = std.u64.MAX; a.u.ed.seek = "" }
+        },
+        "enter" => dispatch_input(mut a,false),
+        "alt+enter" | "ctrl+q" => dispatch_input(mut a,true),
+        "alt+up" | "alt+q" => restore_queue(mut a),
+        "ctrl+o" => { a.u.expanded = !a.u.expanded; invalidate(mut a.u) },
+        "ctrl+t" => { a.u.thoughts = !a.u.thoughts; invalidate(mut a.u) },
+        "ctrl+g" => external_editor(mut a),
+        "wheel-up" => scroll(mut a.u,true,3),
+        "wheel-down" => scroll(mut a.u,false,3),
+        "pageUp" => { let n = a.u.screen.height; scroll(mut a.u,true,n) },
+        "pageDown" => { let n = a.u.screen.height; scroll(mut a.u,false,n) },
+        "ctrl+home" => a.u.screen.scroll = a.u.screen.total,
+        "ctrl+end" => a.u.screen.scroll = 0,
+        "paste-large" => notify(mut a,"Paste exceeds 1 MiB"),
+        _ => {
+            if shortcut(mut a,k,name) { return }
+            edit_key(mut a.u.ed,name,k.text)
+            complete(mut a,false)
+        },
+    }
+}
+
+fn interactive(move c: Config, move s: Session) -> u8 needs { Host } {
+    let a = App { c,session:s }
+    if !enter(mut a.u,a.c) { err("Unable to enter terminal mode."); return 1 }
+    load_log(mut a.u,a.session)
+    a.u.labels = std.json.decode<Map<str,str>>(read_text("${a.c.dir}/${a.session.meta.id}.labels")) ?? Map.new()
+    a.u.status = if a.session.warning != "" { a.session.warning.clone() } else { "Enter send  ·  / commands  ·  Ctrl+L model" }
+    a.u.image = a.c.image.clone()
+    if a.c.prompt != "" { let prompt = a.c.prompt.clone(); launch(mut a,prompt,false) }
+    let buf = Vec.filled<u8>(65536,0)
+    let decoder = Decoder {}
+    let last: u64 = 0
+    loop {
+        let sig = Posix.signal()
+        if sig == 2 { handle(mut a,Key {name:"ctrl+c"}) }
+        else if sig == 18 || sig == 20 { handle(mut a,Key {name:"ctrl+z"}) }
+        else if sig != 0 { a.u.quit = true }
+        dimensions(mut a.u)
+        if a.u.quit { break }
+        ui_tick(mut a)
+        let now = Posix.now()
+        if a.u.dirty || (busy(a) && now-last >= 100) {
+            window(mut a.u,a.c,a.e)
+            last = now
+        }
+        let delay: i32 = if busy(a) || decoder.raw.len() > 0 { 25 } else { 110 }
+        let _ = Posix.wait(delay,1)
+        let n = take_bytes(0,0,mut buf)
+        if n < 0 { break }
+        if n == 0 && decoder.raw.len() == 0 { continue }
+        let keys = parse_keys(mut decoder,buf.view_of()[0..n.to_u64()],Posix.now())
+        for k in keys {
+            handle(mut a,k)
+            if a.u.quit { break }
+        }
+    }
+    if busy(a) { cancel_ui(mut a) }
+    leave(mut a.u)
+    if a.c.save && !a.session.entries.is_empty() { line("Resume with pi-blood -r ${a.session.meta.id}") }
+    0
+}

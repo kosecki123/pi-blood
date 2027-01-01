@@ -1,0 +1,179 @@
+namespace piblood
+
+fn ask(mut a: App, action: str, arg: str, label: str) {
+    a.u.pending_action = action.clone()
+    a.u.pending_arg = arg.clone()
+    picker(mut a,"Confirm",[pick("Cancel","no","Esc"),pick(label,"yes","Confirm")])
+}
+
+fn auth_command(mut a: App, op: str) needs { Host } {
+    let code = external(mut a,["codex",op.clone()],3)
+    a.e.models.clear()
+    a.u.catalog.clear()
+    a.e.plan = ""
+    a.u.last_model = ""
+    if code == 0 { notify(mut a,"Codex $op complete") } else { notify(mut a,"Error during Codex $op") }
+}
+
+fn confirm(mut a: App) needs { Host } {
+    let value = a.u.pending_arg.clone()
+    match a.u.pending_action {
+        "logout" => auth_command(mut a,"logout"),
+        "trust" => {
+            let file = "${a.c.dir}/trusted"
+            let ok = if a.c.trust { save_text(file,"") } else { mkdir(a.c.dir) && save_text(file,a.c.root) }
+            if ok {
+                a.c.trust = !a.c.trust
+                local_config(mut a.c)
+                notify(mut a,if a.c.trust { "Project trusted" } else { "Project instructions disabled" })
+            } else { notify(mut a,"Error saving trust decision") }
+        },
+        "archive" => {
+            if value == a.session.meta.id { notify(mut a,"Switch sessions before archiving this conversation."); return }
+            let dir = a.c.dir.clone()
+            if !mkdir("$dir/archive") { notify(mut a,"Error creating archive"); return }
+            let res = try std.sys.Fs.rename("$dir/$value.jsonl","$dir/archive/$value-${new_id()}.jsonl")
+            notify(mut a,if res.is_ok() { "Session archived" } else { "Error archiving session" })
+        },
+        "share" => upload_reviewed(mut a,value),
+        _ => {},
+    }
+}
+
+fn cmd_help() -> str {
+    let out = ""
+    for item in command_items() { out.push("${fill(item.label,18)} ${item.detail}\n") }
+    out
+}
+
+fn bindings_help(c: Config) -> str {
+    let s = r#"Enter         Send or steer an active task
+Shift+Enter   New line (Ctrl+J also works)
+Alt+Enter     Queue follow-up (Ctrl+Q)
+Alt+Up        Recover pending drafts (Alt+Q)
+Escape        Cancel the active run or close an overlay
+Ctrl+C        Clear the editor, twice to exit
+Ctrl+D        Exit if empty, otherwise delete
+Ctrl+Z        Suspend the app
+Ctrl+G        Open $VISUAL or $EDITOR
+Ctrl+L        Model selector
+Ctrl+P        Cycle models (Alt+P goes backward)
+Shift+Tab     Cycle reasoning level
+Ctrl+O        Expand or collapse tool results
+Ctrl+T        Toggle reasoning summaries
+Ctrl+X        Copy selection or last response
+Ctrl+V        Paste clipboard image or text
+Tab / @       Complete a path
+Ctrl+_        Undo   ·   Ctrl+U / K   Cut line start / end
+Ctrl+W / Y    Cut word / yank    ·   Alt+Y   Cycle cuts
+Alt+B / F     Word left / right
+PgUp / PgDn   Scroll    ·   Ctrl+Home / End   Top / bottom
+Ctrl+Shift+F  Search transcript (also /search)
+Ctrl+Up/Down  Previous / next prompt
+!cmd          Include command output in context
+!!cmd         Keep output local to this view
+Resume        Ctrl+R rename · Ctrl+D archive · Ctrl+P paths · Ctrl+S sort
+Tree          Ctrl+U users · Ctrl+T tools · Shift+L label · Shift+T timestamps
+Model cycle   Space toggle · Alt+Up/Down reorder · Ctrl+S save"#
+    if c.prefs.bindings.len() > 0 { s.push("\nCustom mappings: ${std.json.encode(c.prefs.bindings)}") }
+    s
+}
+
+fn info(a: App) -> str {
+    let h = a.session.meta.clone()
+    let file = if a.c.save { session_path(a.c,a.session) } else { "In memory" }
+    "${h.name}  ${h.id}\n$file\n${branch(a.session).len()} messages on this branch · ${a.session.entries.len()} total · ${h.tokens} tokens\nModel: ${a.u.last_model}  ${a.c.prefs.effort}\nLimits: ${a.e.limits}\nTools: ${std.text.join(a.c.tools,", ")}\nLoaded: ${std.text.join(a.c.sources,", ")}"
+}
+fn open_settings(mut a: App) {
+    let mode = if a.c.prefs.mode == "regular" { "fullscreen" } else { "regular" }
+    picker(mut a,"Settings",[
+        pick("Terminal mode","/mode $mode",a.c.prefs.mode),
+        pick("Theme","/theme",a.c.prefs.theme),
+        pick("Mouse","/mouse",if a.u.screen.mouse { "on" } else { "off" }),
+        pick("Model","/model",a.c.prefs.model),
+        pick("Reasoning","/thinking",a.c.prefs.effort),
+        pick("Cycle models","/scoped-models","Ctrl+P"),
+        pick("Project instructions","/trust",if a.c.trust { "trusted" } else { "off" }),
+        pick("Keyboard shortcuts","/hotkeys",""),
+    ])
+}
+
+fn command(mut a: App, value: str) needs { Host } {
+    let op = head(value,value.find(" ") ?? value.len()).trim()
+    let arg = tail(value,op.len()).trim()
+    match op {
+        "/quit" | "/exit" => a.u.quit = true,
+        "/help" | "/" => report(mut a,"Commands",cmd_help()),
+        "/hotkeys" => { let text = bindings_help(a.c); report(mut a,"Shortcuts",text) },
+        "/session" => { let data = info(a); report(mut a,"Session",data) },
+        "/new" => { let s = fresh(a.c); switch_session(mut a,s) },
+        "/clone" => { let s = clone_branch(a.c,a.session); switch_session(mut a,s); save_session(mut a) },
+        "/name" => {
+            if arg == "" { let title = a.session.meta.name.clone(); notify(mut a,"Session · $title") }
+            else { a.session.meta.name = head(arg,160); notify(mut a,"Named $arg"); save_session(mut a) }
+        },
+        "/resume" => {
+            if !a.c.save { notify(mut a,"Persistence disabled"); return }
+            if arg == "" { resume_picker(mut a,false,false,false); return }
+            let s = resume(a.c,arg)
+            let .Some(found) = s else { notify(mut a,"No unique session matches $arg"); return }
+            switch_session(mut a,found)
+        },
+        "/tree" | "/fork" => {
+            if arg == "" { tree_picker(mut a,op == "/fork","",false) }
+            else { navigate(mut a,arg,op == "/fork") }
+        },
+        "/compact" => {
+            compact(mut a.session,arg)
+            save_session(mut a)
+            report(mut a,"Checkpoint","Future turns use a bounded copy of recent context. Older messages remain in the tree.")
+        },
+        "/login" => auth_command(mut a,"login"),
+        "/logout" => ask(mut a,"logout","","Sign out of the shared Codex account"),
+        "/model" | "/thinking" | "/scoped-models" => request_models(mut a,tail(value,1)),
+        "/settings" => open_settings(mut a),
+        "/mode" | "/mouse" => {
+            if op == "/mode" && arg != "fullscreen" && arg != "regular" { notify(mut a,"Use /mode fullscreen or /mode regular"); return }
+            leave(mut a.u)
+            if op == "/mode" { a.c.prefs.mode = arg.clone() }
+            else { a.u.screen.mouse = !a.u.screen.mouse }
+            if !enter(mut a.u,a.c) { a.u.quit = true }
+            save_prefs(mut a,"Terminal preferences updated")
+        },
+        "/theme" => {
+            if arg == "" {
+                picker(mut a,"Theme",[pick("Night","/theme night","Dark terminal"),pick("Day","/theme light","Light terminal"),pick("Monochrome","/theme mono","No color")])
+            } else if arg == "night" || arg == "light" || arg == "mono" {
+                a.c.prefs.theme = arg.clone()
+                save_prefs(mut a,"Theme · $arg")
+            } else { notify(mut a,"Use night, light or mono") }
+        },
+        "/trust" => {
+            let label = if a.c.trust { "Stop loading project settings" } else { "Trust AGENTS.md and .pi-blood.json here" }
+            ask(mut a,"trust","",label)
+        },
+        "/reload" => {
+            let old = a.c.prefs.mode.clone()
+            local_config(mut a.c)
+            a.u.file_index.clear()
+            if a.c.prefs.mode != old {
+                leave(mut a.u)
+                if !enter(mut a.u,a.c) { a.u.quit = true }
+            }
+            let files = std.text.join(a.c.sources,", ")
+            notify(mut a,"Reloaded $files")
+        },
+        "/search" => { a.u.search = arg.clone(); a.u.searching = true; search_next(mut a.u,false) },
+        "/copy" => { let text = last_answer(a.session); copy_text(mut a,text) },
+        "/image" => attach(mut a,arg),
+        "/detach" => { a.u.image = ""; a.u.draft_image = ""; notify(mut a,"Image detached") },
+        "/export" => export_session(mut a,arg),
+        "/import" => import_session(mut a,arg),
+        "/share" => review_share(mut a),
+        "/debug" | "/bug" => diagnostics(mut a,arg),
+        "/mcp" => report(mut a,"MCP","External MCP servers are disabled in isolated Codex threads. Only built-in Blood tools are exposed."),
+        "/llama" => notify(mut a,"Only ChatGPT subscriptions are configured."),
+        "/changelog" => report(mut a,"Pi Blood 0.1.0","ChatGPT-only coding agent. Blood editor, project sessions, tool policies, reasoning controls and terminal UI."),
+        _ => notify(mut a,"Unknown command $op · /help for available commands"),
+    }
+}

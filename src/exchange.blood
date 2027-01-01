@@ -1,0 +1,190 @@
+namespace piblood
+
+fn html_escape(s: str) -> str {
+    s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
+}
+
+fn transcript(s: Session, html: bool) -> str {
+    let text = ""
+    if html {
+        text.push(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Pi Blood session</title><style>body{background:#faf9f5;color:#222a32;font:16px/1.55 system-ui;margin:3rem auto;max-width:54rem;padding:0 1.4rem}h1{letter-spacing:-.03em}h2{font:600 14px system-ui;color:#a02b4a}article{padding:1rem 0;border-top:1px solid #d3d9d7}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 monospace}</style><body>"#)
+        text.push("<h1>${html_escape(s.meta.name)}</h1>")
+    }
+    for i in branch(s) {
+        let e = s.entries[i].clone()
+        if e.role == "private" { continue }
+        let label = if e.tool != "" { tool_title(e.tool,e.args) } else { e.role.clone() }
+        if html { text.push("<article><h2>${html_escape(label)}</h2><pre>${html_escape(e.text)}</pre></article>") }
+        else { text.push("$label\n${e.text}\n\n") }
+    }
+    if html { text.push("</body></html>\n") }
+    text
+}
+
+fn export_session(mut a: App, file: str) needs { Host } {
+    let p = if file == "" { "pi-blood-${a.session.meta.id}.html" } else { file.clone() }
+    if !p.ends_with(".jsonl") && !p.ends_with(".html") { notify(mut a,"Use a .jsonl or .html filename"); return }
+    if exists(p) { notify(mut a,"File exists. Choose a new filename."); return }
+    let body = if p.ends_with(".html") { transcript(a.session,true) } else { serialize(a.session) }
+    if save_text(p,body) { notify(mut a,"Saved $p") } else { notify(mut a,"Error saving $p") }
+}
+
+// Import transcript content as inert data. Neither commands nor provider
+// instructions from an imported Pi session can register tools or run code.
+fn import_pi(c: Config, data: str) -> Option<Session> needs { Host } {
+    let rows = data.split("\n")
+    if rows.is_empty() { return .None }
+    let header = parse(rows[0])
+    if string(header,"type") != "session" || number(header,"version") != 3 { return .None }
+    let s = fresh(c)
+    let links = Map.new<str,str>()
+    let arguments = Map.new<str,str>()
+    for i in 1..rows.len() {
+        if rows[i].trim() == "" { continue }
+        let item = parse(rows[i])
+        let id = string(item,"id")
+        let parent = string(item,"parentId")
+        if id == "" || links.contains(id) || (parent != "" && !links.contains(parent)) { return .None }
+        s.meta.leaf = links.get(parent) ?? ""
+        let kind = string(item,"type")
+        if kind == "session_info" { s.meta.name = string(item,"name") }
+        else if kind == "compaction" || kind == "branch_summary" { note(mut s,"summary",string(item,"summary")) }
+        else if kind == "message" {
+            let msg = field(item,"message")
+            let role = string(msg,"role")
+            let parts = field(msg,"content")
+            let content = parts.as_str() ?? ""
+            if parts.is_array() {
+                for j in 0..parts.len() {
+                    let p = parts.at(j) ?? .Null
+                    match string(p,"type") {
+                        "text" => content.push(string(p,"text")),
+                        "image" => content.push("[Image omitted]"),
+                        "toolCall" => arguments.insert(string(p,"id"),field(p,"arguments").encode()),
+                        _ => {},
+                    }
+                }
+            }
+            if (role == "user" || role == "assistant") && content != "" { note(mut s,role,content) }
+            if role == "toolResult" {
+                let call = string(msg,"toolCallId")
+                append(mut s,"tool",content,string(msg,"toolName"),call,arguments.get(call) ?? "{}",flag(msg,"isError"))
+            }
+        }
+        links.insert(id,s.meta.leaf.clone())
+    }
+    if s.entries.is_empty() { return .None }
+    .Some(s)
+}
+fn import_copy(c: Config, file: str) -> Option<Session> needs { Host } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(file)
+    let .Some(f) = st else { return .None }
+    if f.kind != .File || f.len > 33554432 { return .None }
+    let data = read_text(file)
+    let root = string(parse(head(data,data.find("\n") ?? data.len())),"root")
+    let native = decode_session(data,root)
+    if native is .Some(old) {
+        let copy = old.clone()
+        copy.meta.root = c.root.clone()
+        copy.meta.id = new_id()
+        copy.revision = 0
+        return .Some(copy)
+    }
+    import_pi(c,data)
+}
+
+fn import_session(mut a: App, file: str) needs { Host } {
+    let s = import_copy(a.c,file)
+    let .Some(imported) = s else { notify(mut a,"Use /import PATH with Pi v3 or Pi Blood JSONL (max 32 MiB)"); return }
+    switch_session(mut a,imported)
+    notify(mut a,"Imported a separate copy into the current project")
+    save_session(mut a)
+}
+
+fn utility(args: Vec<str>, input: str, timeout: u64) -> Outcome needs { Posix } {
+    if spawn(3,args,0) != 0 { return bad("Utility unavailable") }
+    defer Posix.stop(3)
+    if !input.is_empty() && Posix.send(3,input) != 0 { return bad("Failed to write to utility") }
+    let _ = Posix.send(3,"")
+    let deadline = Posix.now()+timeout
+    let buf = Vec.filled<u8>(65536,0)
+    let answer = std.bytes.Bytes.new()
+    loop {
+        if Posix.now() >= deadline { return bad("Utility timed out") }
+        let _ = Posix.wait(15,0)
+        let _ = take_bytes(3,1,mut buf)
+        let n = take_bytes(3,0,mut buf)
+        if n > 0 { answer.push_bytes(buf.view_of()[0..n.to_u64()]) }
+        if answer.len() > 17000000 { return bad("Output too large") }
+        let rc = Posix.status(3)
+        if rc == 0 { return good(std.text.from_utf8_lossy(answer.view_of())) }
+        if rc != -1 { return bad("Utility failed ($rc)") }
+    }
+}
+
+fn copy_text(mut a: App, text: str) needs { Host } {
+    if text == "" { notify(mut a,"Nothing to copy"); return }
+    let r = utility(["pbcopy"],text,2000)
+    if r.ok { notify(mut a,"Copied to clipboard") }
+    else { notify(mut a,"Clipboard unavailable. Use /export instead.") }
+}
+
+fn attach(mut a: App, file: str) needs { Host } {
+    if busy(a) { notify(mut a,"Attach images between turns"); return }
+    let path = file.trim().replace("\\ "," ")
+    let data = image_data(a.c.root,path)
+    if !data.ok { notify(mut a,data.text); return }
+    a.u.image = path.clone()
+    preview(mut a,data.text,path)
+}
+fn preview(mut a: App, data: str, label: str) needs { Host } {
+    let comma = data.find(",") ?? data.len()
+    let b64 = tail(data,comma+1)
+    let fmt = cut(data,11,comma-7)
+    if env("TERM_PROGRAM") == "iTerm.app" && b64.len() <= 2097152 {
+        write_out("\x1b[2;1H\x1b]1337;File=inline=1;width=22;height=5;preserveAspectRatio=1:$b64\x07")
+    }
+    report(mut a,"Image attached","$label · $fmt · about ${b64.len()*3/4096} KiB")
+}
+fn clipboard(mut a: App) needs { Host } {
+    if busy(a) { notify(mut a,"Paste attachments between turns"); return }
+    let image = utility(["osascript","-s","s","-e","the clipboard as «class PNGf»"],"",2600)
+    let data = image.text.trim()
+    if image.ok && data.starts_with("«data PNGf") && data.ends_with("»") {
+        let raw = std.enc.hex_decode_vec(cut(data,"«data PNGf".len(),data.len()-"»".len())) ?? []
+        if raw.len() > 8 && raw.len() <= 8388608 {
+            let url = "data:image/png;base64,${std.enc.base64_str(raw.view_of(),.Standard)}"
+            a.u.image = "[clipboard PNG]"
+            a.u.draft_image = url.clone()
+            preview(mut a,url,"Clipboard")
+            return
+        }
+    }
+    let plain = utility(["pbpaste"],"",2000)
+    if plain.ok && plain.text != "" { edit_key(mut a.u.ed,"paste",plain.text) }
+    else { notify(mut a,"Clipboard unavailable. Try /image PATH.") }
+}
+
+fn review_share(mut a: App) needs { Host } {
+    let data = transcript(a.session,false)
+    if data == "" { notify(mut a,"Nothing to share"); return }
+    if data.len() > 100000 { notify(mut a,"Too large to review. Export locally instead."); return }
+    report(mut a,"Review · anyone with the GitHub gist link can read this",data)
+    ask(mut a,"share",data,"Upload this transcript to an unlisted GitHub gist")
+}
+fn upload_reviewed(mut a: App, data: str) needs { Host } {
+    let r = utility(["gh","gist","create","--filename","pi-blood.txt","-"],data,25000)
+    if r.ok { report(mut a,"Unlisted gist",r.text.trim()) }
+    else { notify(mut a,"Upload failed. Check gh authentication and network access.") }
+}
+fn diagnostics(mut a: App, arg: str) needs { Host } {
+    let id = new_id()
+    let p = "${a.c.home}/diagnostics/$id.txt"
+    let text = "Pi Blood 0.1.0\n${a.u.screen.cols}x${a.u.screen.rows} ${a.c.prefs.mode}\n${a.session.entries.len()} entries, ${a.e.calls} tool calls, last code ${a.e.code}\n${clean(arg)}\n"
+    if mkdir("${a.c.home}/diagnostics") && save_text(p,text) { report(mut a,"Local diagnostic · no upload",p) }
+    else { notify(mut a,"Error writing diagnostic") }
+}
+
+test "HTML export escapes script and quote characters" {
+    assert html_escape("<script>&\"") == "&lt;script&gt;&amp;&quot;"
+}

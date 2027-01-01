@@ -1,0 +1,319 @@
+namespace piblood
+
+// Screen rows store printable, unstyled text. Escape sequences are introduced
+// only when a known style is painted, never by a tool, filename or message.
+struct Row {
+    text: str
+    style: str = ""
+    markdown: bool = false
+}
+struct Screen {
+    cols: u64 = 80
+    rows: u64 = 24
+    last: Vec<str> = []
+    scroll: u64 = 0
+    total: u64 = 0
+    offset: u64 = 0
+    anchor: u64 = std.u64.MAX
+    height: u64 = 0
+    menu_top: u64 = 0
+    menu_first: u64 = 0
+    rendered: Vec<Row> = []
+    frozen: u64 = 0
+    pushed: u64 = 0
+    full: bool = true
+    mouse: bool = true
+    active: bool = false
+    mono: bool = false
+    mark: u64 = std.u64.MAX
+    focus: u64 = std.u64.MAX
+    select_x: u64 = 0
+    focus_x: u64 = 0
+}
+
+struct Block {
+    tag: str
+    text: str
+    title: str = ""
+    failed: bool = false
+}
+
+struct Choice { label: str, value: str, detail: str = "" }
+struct Menu {
+    name: str = ""
+    items: Vec<Choice> = []
+    choices: Vec<Choice> = []
+    saved: str = ""
+    times: bool = false
+    query: str = ""
+    index: u64 = 0
+    start: u64 = 0
+    end: u64 = 0
+    filter: str = ""
+    path: bool = false
+    reverse: bool = false
+}
+
+struct Ui {
+    ed: Editor = Editor {}
+    screen: Screen = Screen {}
+    log: Vec<Block> = []
+    menu: Menu = Menu {}
+    status: str = ""
+    partial: str = ""
+    thinking: str = ""
+    tool: str = ""
+    output: str = ""
+    expanded: bool = false
+    thoughts: bool = false
+    follow: Vec<str> = []
+    file_index: Vec<str> = []
+    labels: Map<str,str> = Map.new()
+    old_scope: Vec<str> = []
+    catalog: Vec<Model> = []
+    started: u64 = 0
+    dirty: bool = true
+    quit: bool = false
+    ctrlc: u64 = 0
+    image: str = ""
+    draft_image: str = ""
+    last_model: str = ""
+    model_menu: str = ""
+    suppress: bool = false
+    search: str = ""
+    searching: bool = false
+    busy_job: Job = Job {}
+    private: bool = false
+    pending_action: str = ""
+    pending_arg: str = ""
+    action_label: str = ""
+    temp: str = ""
+}
+
+fn clip(s: str, width: u64) -> str {
+    if width == 0 { return "" }
+    if s.str_width() <= width { return s.clone() }
+    let n: u64 = 0
+    let i: u64 = 0
+    loop {
+        if i >= s.len() { break }
+        let j = next(s,i)
+        let w = s[i..j].str_width()
+        if n + w >= width { break }
+        n = n + w
+        i = j
+    }
+    "${head(s,i)}…"
+}
+
+fn split_width(s: str, width: u64) -> Vec<str> {
+    let rows = Vec.new<str>()
+    if s.is_empty() || width == 0 { rows.push(""); return rows }
+    let start: u64 = 0
+    let at: u64 = 0
+    let w: u64 = 0
+    loop {
+        if at >= s.len() { break }
+        let n = next(s,at)
+        let size = s[at..n].str_width()
+        if w+size > width && at > start { rows.push(cut(s,start,at)); start = at; w = 0 }
+        w = w+size
+        at = n
+    }
+    if at > start { rows.push(cut(s,start,at)) }
+    rows
+}
+
+fn fill(s: str, width: u64) -> str {
+    let piece = clip(s,width)
+    "$piece${std.text.repeat(" ",width-piece.str_width())}"
+}
+fn pair(left: str, right: str, w: u64) -> str {
+    if right.str_width()+8 > w { return clip(left,w) }
+    "${fill(left,w-right.str_width())}$right"
+}
+
+fn sgr(style: str, theme: str) -> str {
+    if theme == "mono" {
+        return match style {
+            "heading" | "brand" | "user" => "\x1b[1m",
+            "active" => "\x1b[7m",
+            _ => "\x1b[0m",
+        }
+    }
+    let light = theme == "light"
+    let val = match style {
+        "brand" => if light { "1;38;5;125" } else { "1;38;5;210" },
+        "heading" => if light { "1;38;5;24" } else { "1;38;5;159" },
+        "active" => if light { "1;38;5;255;48;5;24" } else { "1;38;5;234;48;5;152" },
+        "user" => if light { "1;38;5;25" } else { "1;38;5;153" },
+        "quiet" => if light { "38;5;242" } else { "38;5;246" },
+        "line" => if light { "38;5;248" } else { "38;5;239" },
+        "tool" => if light { "38;5;30" } else { "38;5;115" },
+        "green" => if light { "38;5;22" } else { "38;5;150" },
+        "red" => if light { "38;5;124" } else { "38;5;210" },
+        "code" | "warning" => if light { "38;5;130" } else { "38;5;222" },
+        "keyword" => if light { "38;5;92" } else { "38;5;183" },
+        "bold" => "1",
+        "italic" => "3",
+        _ => "0",
+    }
+    "\x1b[${val}m"
+}
+
+fn paint(s: str, style: str, theme: str) -> str {
+    if s.is_empty() { return "" }
+    "${sgr(style,theme)}$s\x1b[0m"
+}
+
+fn highlight(s: str, theme: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    loop {
+        if i >= s.len() { break }
+        let a = i
+        let ch = s.byte(i)
+        i = next(s,i)
+        let style = ""
+        if ch == 35 || (ch == 47 && i < s.len() && s.byte(i) == 47) {
+            i = s.len()
+            style = "quiet"
+        } else if ch == 34 || ch == 39 || ch == 96 {
+            loop {
+                if i >= s.len() { break }
+                let c = s.byte(i)
+                i = next(s,i)
+                if c == ch { break }
+                if c == 92 && i < s.len() { i = next(s,i) }
+            }
+            style = "green"
+        } else if std.text.is_ascii_lower(ch) || std.text.is_ascii_upper(ch) || (ch >= 48 && ch <= 57) {
+            loop {
+                if i >= s.len() { break }
+                let c = s.byte(i)
+                if !std.text.is_ascii_lower(c) && !std.text.is_ascii_upper(c) && c != 95 && (c < 48 || c > 57) { break }
+                i = next(s,i)
+            }
+            let word = cut(s,a,i)
+            if " fn def function class const let var mut return if then else for in from import while try catch fail pub match struct enum true false None async await package namespace ".contains(" $word ") {
+                style = "keyword"
+            } else if ch >= 48 && ch <= 57 { style = "code" }
+            else if i < s.len() && s.byte(i) == 40 { style = "user" }
+        }
+        if style == "" { out.push(s[a..i]) } else { out.push(paint(s[a..i],style,theme)) }
+    }
+    out
+}
+
+fn rich(row: Row, theme: str) -> str {
+    if row.style == "syntax" { return highlight(row.text,theme) }
+    if !row.markdown { return paint(row.text,row.style,theme) }
+    let out = ""
+    let at: u64 = 0
+    let s = row.text.clone()
+    loop {
+        if at >= s.len() { break }
+        let b = s.find_from("**",at) ?? s.len()
+        let k = s.find_from("`",at) ?? s.len()
+        let i = std.num.min(b,k)
+        out.push(s[at..i])
+        if i >= s.len() { break }
+        let mark = if i == b { "**" } else { "`" }
+        let j = s.find_from(mark,i+mark.len()) ?? s.len()
+        if j >= s.len() { out.push(s[i..s.len()]); break }
+        out.push(paint(s[i+mark.len()..j],if i == b { "bold" } else { "code" },theme))
+        at = j + mark.len()
+    }
+    out
+}
+
+fn push_block(mut rows: Vec<Row>, b: Block, w: u64, expanded: bool, thoughts: bool) {
+    if b.tag == "thinking" && !thoughts { return }
+    let label = match b.tag {
+        "user" => "You", "assistant" => "Pi", "thinking" => "Reasoning",
+        "tool" => if b.failed { "× ${b.title}" } else { "✓ ${b.title}" },
+        "error" | "interrupted" => "Stopped", "summary" => "Checkpoint",
+        "shell" => "${b.title}", "private" => "Local only · ${b.title}",
+        _ => b.title.clone(),
+    }
+    let tone = match b.tag {
+        "user" => "user", "assistant" => "brand",
+        "error" | "interrupted" => "red",
+        "tool" | "shell" | "private" => if b.failed { "red" } else { "tool" },
+        _ => "quiet",
+    }
+    if label != "" { rows.push(Row {text:clip(clean(label),w),style:tone}) }
+    let tool = b.tag == "tool" || b.tag == "private" || b.tag == "shell"
+    let text = if tool && !expanded { head(b.text,2048) } else { capped(b.text,131072) }
+    let lines = text.replace("\r\n","\n").split("\n")
+    let begin = rows.len()
+    let fenced = false
+    for raw in lines {
+        if tool && !expanded && rows.len() >= begin+3 { break }
+        let part = clean(raw.replace("\t","    "))
+        let markdown = b.tag == "assistant" && !fenced
+        let style = if tool || b.tag == "summary" || b.tag == "thinking" { "quiet" } else { "" }
+        if b.tag == "assistant" && part.trim().starts_with("```") {
+            fenced = !fenced
+            if fenced { rows.push(Row {text:clip("┌ ${tail(part.trim(),3)}",w),style:"line"}) }
+            else { rows.push(Row {text:"└─",style:"line"}) }
+            continue
+        }
+        if fenced { style = "syntax" }
+        else if markdown && part.starts_with("#") { style = "heading" }
+        else if markdown && part.starts_with(">") { style = "quiet" }
+        else if tool && part.starts_with("+ ") { style = "green" }
+        else if tool && part.starts_with("- ") { style = "red" }
+        else if tool && part.starts_with("@@") { style = "user" }
+        for piece in split_width(part,w) {
+            if tool && !expanded && rows.len() >= begin+3 { break }
+            rows.push(Row {text:piece.clone(),style:style.clone(),markdown:markdown && style == ""})
+        }
+        if rows.len() > begin+5000 { rows.push(Row {text:"… display limit",style:"quiet"}); break }
+    }
+    if tool && !expanded && (lines.len() > 3 || text.len() < b.text.len() || text.str_width() > 3*w) {
+        rows.push(Row {text:clip("… Ctrl+O to expand",w),style:"quiet"})
+    }
+    rows.push(Row {text:""})
+}
+
+fn invalidate(mut u: Ui) {
+    u.screen.rendered.clear()
+    u.screen.frozen = 0
+    u.screen.pushed = 0
+    u.screen.mark = std.u64.MAX
+    u.screen.focus = std.u64.MAX
+    u.dirty = true
+}
+fn add_block(mut u: Ui, tag: str, body: str, title: str, failed: bool) {
+    u.log.push(Block {tag:tag.clone(),text:body.clone(),title:title.clone(),failed})
+    u.dirty = true
+}
+
+fn tool_title(name: str, args: str) -> str {
+    let a = parse(args)
+    let desc = if name == "bash" { string(a,"command") } else { string(a,"path") }
+    "$name  ${head(desc,300)}"
+}
+
+fn load_log(mut u: Ui, s: Session) {
+    u.log.clear()
+    u.ed.history.clear()
+    u.ed.browse = 0
+    u.screen.scroll = 0
+    invalidate(mut u)
+    let ids = branch(s)
+    let start = if ids.len() > 400 { ids.len()-400 } else { 0 }
+    for i in start..ids.len() {
+        let e = s.entries[ids[i]].clone()
+        if e.role == "user" { u.ed.history.push(e.text.clone()) }
+        add_block(mut u,e.role,e.text,tool_title(e.tool,e.args),e.failed)
+    }
+}
+
+test "width-aware output neutralizes terminal control strings" {
+    assert clip("a界b",3) == "a…"
+    assert split_width("a界b",3).len() == 2
+    assert !clean("\x1b]52;c;x\x07").contains("\x1b")
+    assert split_width("éé",1).len() == 2
+}

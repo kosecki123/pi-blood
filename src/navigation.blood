@@ -1,0 +1,263 @@
+namespace piblood
+
+fn focus_row(mut u: Ui, i: u64) {
+    let visible = i+std.num.max(u.screen.height/2,1)
+    u.screen.scroll = if u.screen.total > visible { u.screen.total-visible } else { 0 }
+    u.dirty = true
+}
+fn search_next(mut u: Ui, reverse: bool) {
+    if u.search == "" { return }
+    let n = u.screen.rendered.len()
+    for i in 1..=n {
+        let base = if u.screen.focus < n { u.screen.focus } else { if reverse { 0 } else { n-1 } }
+        let j = if reverse { (base+n-i)%n } else { (base+i)%n }
+        if matches(u.screen.rendered[j].text,u.search) {
+            u.screen.focus = j
+            focus_row(mut u,j)
+            return
+        }
+    }
+    u.screen.focus = std.u64.MAX
+}
+fn prompt_jump(mut u: Ui, older: bool) {
+    let n = u.screen.rendered.len()
+    for i in 0..n {
+        let j = if older { n-1-i } else { i }
+        if ((older && j < u.screen.offset) || (!older && j > u.screen.offset)) && u.screen.rendered[j].style == "user" {
+            let max = if u.screen.total > u.screen.height { u.screen.total-u.screen.height } else { 0 }
+            u.screen.scroll = max-std.num.min(j,max)
+            return
+        }
+    }
+    u.screen.scroll = if older { n } else { 0 }
+}
+
+fn move_choice(mut m: Menu, up: bool, distance: u64) {
+    let n = m.items.len()
+    if n == 0 { return }
+    if up { m.index = if m.index == 0 { n-1 } else { m.index-std.num.min(m.index,distance) } }
+    else { m.index = if m.index+1 == n { 0 } else { std.num.min(n-1,m.index+distance) } }
+}
+fn menu_value(m: Menu) -> str {
+    if m.index < m.items.len() { m.items[m.index].value.clone() } else { "" }
+}
+fn scope_key(mut a: App, key: str, text: str) -> bool needs { Host } {
+    if key == "ctrl+s" {
+        a.u.menu = Menu {}
+        save_prefs(mut a,"Model cycle saved")
+        return true
+    }
+    let id = menu_value(a.u.menu)
+    if id == "" { return false }
+    let scope = a.c.prefs.scope.clone()
+    let index = scope.len()
+    for i in 0..scope.len() { if scope[i] == id { index = i } }
+    if key == "ctrl+a" || key == "ctrl+p" {
+        if key == "ctrl+p" && !scope.is_empty() { scope.clear() }
+        else { for item in a.u.menu.items { if !scope.contains(item.value) { scope.push(item.value.clone()) } } }
+    } else if key == "ctrl+x" { scope.clear() }
+    else if key == "enter" || text == " " {
+        if index < scope.len() { let _ = scope.try_remove(index) } else { scope.push(id) }
+    } else if key == "alt+up" || key == "alt+down" {
+        if index >= scope.len() { return true }
+        let j = if key == "alt+up" { if index == 0 { 0 } else { index-1 } } else { std.num.min(index+1,scope.len()-1) }
+        let temp = scope[j].clone()
+        scope[j] = scope[index].clone()
+        scope[index] = temp
+    } else { return false }
+    a.c.prefs.scope = scope
+    let old = a.u.menu.index
+    for item in mut a.u.menu.choices {
+        item.label = "· ${item.value}"
+        for i in 0..a.c.prefs.scope.len() {
+            if a.c.prefs.scope[i] == item.value { item.label = "${i+1}  ${item.value}" }
+        }
+    }
+    filter_menu(mut a.u.menu)
+    if old < a.u.menu.items.len() { a.u.menu.index = old }
+    true
+}
+
+fn tree_keys(mut a: App, name: str, text: str) -> bool needs { Host } {
+    let id = menu_value(a.u.menu)
+    let filter = a.u.menu.filter.clone()
+    let times = a.u.menu.times
+    if name == "text" && text == "L" && id != "" {
+        a.u.menu = Menu {name:"Label",saved:id}
+        return true
+    }
+    if name == "ctrl+x" || name == "ctrl+left" || name == "alt+left" || name == "ctrl+right" || name == "alt+right" {
+        for entry in a.session.entries {
+            if entry.id != id { continue }
+            if name == "ctrl+x" { let content = entry.text.clone(); copy_text(mut a,content); return true }
+            for i in 0..a.u.menu.items.len() {
+                let target = a.u.menu.items[i].value.clone()
+                if name == "ctrl+left" || name == "alt+left" {
+                    if target == entry.parent { a.u.menu.index = i; return true }
+                } else {
+                    for child in a.session.entries {
+                        if child.id == target && child.parent == id { a.u.menu.index = i; return true }
+                    }
+                }
+            }
+        }
+        return true
+    }
+    let which = match name {
+        "ctrl+t" => "noTools", "ctrl+u" => "user", "ctrl+l" => "labels", "ctrl+a" | "ctrl+d" => "",
+        "ctrl+o" => match filter { "" => "noTools", "noTools" => "user", "user" => "labels", _ => "" },
+        "ctrl+shift+o" => match filter { "" => "labels", "labels" => "user", "user" => "noTools", _ => "" },
+        "text" if text == "T" => filter.clone(),
+        _ => return false,
+    }
+    let next_filter = if filter == which && text != "T" { "" } else { which }
+    tree_picker(mut a,false,next_filter,if text == "T" { !times } else { times })
+    true
+}
+
+fn picker_keys(mut a: App, name: str, text: str) -> bool needs { Host } {
+    let title = a.u.menu.name.clone()
+    let id = menu_value(a.u.menu)
+    if title == "Tree" { return tree_keys(mut a,name,text) }
+    if title == "Model cycle" { return scope_key(mut a,name,text) }
+    if title == "Resume" {
+        let path = a.u.menu.path
+        let rev = a.u.menu.reverse
+        let named = a.u.menu.filter == "named"
+        match name {
+            "ctrl+p" => resume_picker(mut a,named,!path,rev),
+            "ctrl+s" => resume_picker(mut a,named,path,!rev),
+            "ctrl+n" => resume_picker(mut a,!named,path,rev),
+            "ctrl+r" if id != "" => a.u.menu = Menu {name:"Rename",saved:id},
+            "ctrl+d" | "ctrl+backspace" if id != "" => ask(mut a,"archive",id,"Move $id to the session archive"),
+            _ => return false,
+        }
+        return true
+    }
+    if name == "enter" && (title == "Label" || title == "Rename") {
+        let target = a.u.menu.saved.clone()
+        let value = a.u.menu.query.clone()
+        a.u.menu = Menu {}
+        if title == "Label" {
+            a.u.labels.insert(target,value)
+            let p = "${a.c.dir}/${a.session.meta.id}.labels"
+            if a.c.save && !save_text(p,std.json.encode(a.u.labels)) { notify(mut a,"Could not save label"); return true }
+            tree_picker(mut a,false,"",false)
+        } else {
+            if target == a.session.meta.id { a.session.meta.name = value; save_session(mut a) }
+            else {
+                let stored = resume(a.c,target)
+                if stored is .Some(s) {
+                    let other = s.clone()
+                    other.meta.name = value
+                    if !remember(a.c,mut other) { notify(mut a,"Could not rename session"); return true }
+                }
+            }
+            resume_picker(mut a,false,false,false)
+        }
+        return true
+    }
+    false
+}
+fn overlay_key(mut a: App, k: Key, name: str) -> bool needs { Host } {
+    if a.u.searching {
+        match name {
+            "escape" | "ctrl+c" => { a.u.searching = false; a.u.screen.focus = std.u64.MAX },
+            "enter" | "ctrl+g" => search_next(mut a.u,false),
+            "shift+enter" | "ctrl+shift+g" => search_next(mut a.u,true),
+            "backspace" => a.u.search = head(a.u.search,prev(a.u.search,a.u.search.len())),
+            "text" | "paste" => { a.u.search.push(clean(k.text)); a.u.screen.focus = std.u64.MAX; search_next(mut a.u,false) },
+            _ => {},
+        }
+        return true
+    }
+    let menu = a.u.menu.name.clone()
+    if menu == "" { return false }
+    if name == "escape" || name == "ctrl+c" {
+        if menu == "Model cycle" { a.c.prefs.scope = a.u.old_scope.clone() }
+        a.u.menu = Menu {}
+        a.u.pending_action = ""
+        a.u.pending_arg = ""
+        return true
+    }
+    if picker_keys(mut a,name,k.text) { return true }
+    match name {
+        "up" | "wheel-up" => move_choice(mut a.u.menu,true,1),
+        "down" | "wheel-down" => move_choice(mut a.u.menu,false,1),
+        "pageUp" => move_choice(mut a.u.menu,true,6),
+        "pageDown" => move_choice(mut a.u.menu,false,6),
+        "enter" | "tab" | "ctrl+s" => choose(mut a,name == "tab"),
+        "click" => {
+            if k.y > a.u.screen.menu_top && k.y <= a.u.screen.rows-2 {
+                let idx = a.u.screen.menu_first + k.y-a.u.screen.menu_top-1
+                if idx < a.u.menu.items.len() {
+                    a.u.menu.index = idx
+                    if menu != "Confirm" { choose(mut a,false) }
+                }
+            }
+        },
+        _ => {
+            if menu == "Commands" || menu == "Files" { return false }
+            if menu == "Confirm" { return true }
+            if name == "backspace" { a.u.menu.query = head(a.u.menu.query,prev(a.u.menu.query,a.u.menu.query.len())) }
+            else if name == "text" || name == "paste" { a.u.menu.query.push(head(clean(k.text),200)) }
+            filter_menu(mut a.u.menu)
+        },
+    }
+    true
+}
+
+fn selection(u: Ui) -> str {
+    let lo = std.num.min(u.screen.mark,u.screen.focus)
+    let hi = std.num.max(u.screen.mark,u.screen.focus)
+    if hi >= u.screen.rendered.len() { return "" }
+    let parts = Vec.new<str>()
+    for i in lo..=hi { parts.push(u.screen.rendered[i].text.clone()) }
+    std.text.join(parts,"\n")
+}
+fn shortcut(mut a: App, k: Key, name: str) -> bool needs { Host } {
+    match name {
+        "ctrl+l" => request_models(mut a,"model"),
+        "ctrl+p" => request_models(mut a,"next"),
+        "alt+p" | "ctrl+shift+p" => request_models(mut a,"previous"),
+        "shift+tab" => request_models(mut a,"cycle-thinking"),
+        "ctrl+shift+f" => { a.u.searching = true; a.u.search = "" },
+        "ctrl+up" => prompt_jump(mut a.u,true),
+        "ctrl+down" => prompt_jump(mut a.u,false),
+        "ctrl+v" | "alt+v" => clipboard(mut a),
+        "ctrl+x" => {
+            let text = selected(a.u.ed)
+            if text == "" { text = selection(a.u) }
+            if text == "" { text = last_answer(a.session) }
+            copy_text(mut a,text)
+        },
+        "click" | "drag" | "release" => {
+            if k.y >= 3 && k.y <= a.u.screen.height+2 {
+                let i = a.u.screen.offset+k.y-3
+                if name == "click" { a.u.screen.mark = i; a.u.screen.select_x = k.x }
+                a.u.screen.focus = i
+                a.u.screen.focus_x = k.x
+                if i < a.u.screen.rendered.len() && name == "click" && a.u.screen.rendered[i].style == "tool" {
+                    a.u.expanded = !a.u.expanded
+                    invalidate(mut a.u)
+                }
+            }
+        },
+        "tab" => {
+            complete(mut a,true)
+            if a.u.menu.items.len() == 1 { choose(mut a,true) }
+        },
+        "paste" | "text" => {
+            let value = k.text.trim()
+            let lower = std.text.ascii_lower_str(value)
+            if (lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") || lower.ends_with(".gif")) && value.starts_with("/") && !value.contains("\n") {
+                attach(mut a,value)
+            } else { return false }
+        },
+        _ => {
+            if name.starts_with("/") && !busy(a) { command(mut a,name) }
+            else { return false }
+        },
+    }
+    true
+}

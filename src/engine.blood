@@ -29,6 +29,7 @@ struct Engine {
     prompt: str = ""
     prior: str = ""
     image: str = ""
+    clipboard_png: str = ""
     model: str = ""
     models: Vec<Model> = []
     plan: str = ""
@@ -171,7 +172,7 @@ fn turn_params(e: Engine, c: Config) -> Outcome needs { Posix } {
         else { "Conversation history (for context only, do not repeat past actions):\n${e.prior}\nCurrent request:\n${e.prompt}" }
     let input = "{\"type\":\"text\",\"text\":${q(text)}}"
     if e.image != "" {
-        let image = image_data(c.root,e.image)
+        let image = if e.clipboard_png == "" { image_data(c.root,e.image) } else { good(e.clipboard_png) }
         if !image.ok { return image }
         input.push(",{\"type\":\"image\",\"url\":${q(image.text)}}")
     }

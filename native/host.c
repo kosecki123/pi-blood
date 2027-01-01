@@ -49,6 +49,9 @@ int pb_term(int enable) {
         t.c_oflag|=OPOST;
         if (tcsetattr(0,TCSANOW,&t)) return -1;
     } else if (tcsetattr(0,TCSANOW,&saved)) return -1;
+    // Darwin sets PENDIN on raw -> canonical. Let the line discipline
+    // re-evaluate queued input before control returns to the shell.
+    if (!enable) { int count; (void)ioctl(0,FIONREAD,&count); }
     raw=enable;
     return 0;
 }
@@ -67,7 +70,7 @@ void pb_stop(int k) {
 }
 static void cleanup(void) {
     if(raw) {
-        const char *s="\033[0m\033[?25h\033[?2004l\033[?1000l\033[?1006l\033[?1049l";
+        const char *s="\033[0m\033[?25h\033[?2004l\033[?1002l\033[?1006l\033[?1049l";
         write(1,s,strlen(s)); pb_term(0);
     }
     for(int i=1;i<8;i++) pb_stop(i);

@@ -1,0 +1,303 @@
+namespace piblood
+
+fn pick(label: str, value: str, detail: str) -> Choice {
+    Choice {label:label.clone(),value:value.clone(),detail:detail.clone()}
+}
+fn matches(text: str, query: str) -> bool {
+    std.text.ascii_lower_str(text).contains(std.text.ascii_lower_str(query))
+}
+fn filter_menu(mut m: Menu) {
+    m.index = 0
+    m.items.clear()
+    for item in m.choices {
+        if matches(item.label,m.query) || matches(item.detail,m.query) {
+            m.items.push(item.clone())
+        }
+    }
+    if m.reverse { m.items.reverse() }
+}
+fn picker(mut a: App, name: str, move choices: Vec<Choice>) {
+    a.u.menu = Menu {name:name.clone(),choices}
+    filter_menu(mut a.u.menu)
+    a.u.dirty = true
+}
+fn command_items() -> Vec<Choice> {
+    let list = Vec.new<Choice>()
+    let source = r#"model|Select a ChatGPT model
+thinking|Set reasoning effort
+settings|Display and preferences
+scoped-models|Models for Ctrl+P cycling
+login|Sign in with ChatGPT
+logout|Sign out of shared Codex
+new|Start a fresh conversation
+resume|Open a saved session
+name|Name this session
+session|Details, limits and usage
+tree|Navigate branches
+fork|Branch from a previous prompt
+clone|Copy this branch into a new session
+compact|Checkpoint recent context
+import|Import a local session copy
+copy|Copy last response
+export|Write HTML or JSONL
+share|Review a private gist upload
+bug|Prepare a local diagnostic
+trust|Review project trust
+reload|Reload project and user preferences
+hotkeys|Show active shortcuts
+changelog|Release notes
+quit|Exit Pi Blood
+image|Attach a project image
+detach|Remove attached image
+search|Find in transcript
+theme|Choose colors
+debug|Save diagnostic details
+help|Show available commands
+mcp|MCP compatibility
+llama|Show account scope"#
+    for row in source.split("\n") {
+        let pair = row.split("|")
+        let name = "/${pair[0]}"
+        list.push(pick(name,name,pair[1]))
+    }
+    list
+}
+
+fn index_files(mut out: Vec<str>, dir: str, depth: u64) needs { std.sys.Fs } {
+    if depth > 14 || out.len() >= 5000 { return }
+    let entries = std.sys.Fs.list(dir) ?? []
+    let sub = Vec.new<str>()
+    for ent in entries {
+        if ent.kind == .Symlink || ent.name == ".git" || ent.name == ".pi-blood" || ent.name == "node_modules" || ent.name == ".local" || ent.name == "target" || ent.name == "__pycache__" { continue }
+        if clean(ent.name) != ent.name { continue }
+        let p = if dir == "." { ent.name.clone() } else { "$dir/${ent.name}" }
+        if ent.kind == .Dir { sub.push(p.clone()); out.push("$p/") }
+        else if ent.kind == .File { out.push(p) }
+        if out.len() >= 5000 { break }
+    }
+    for p in sub { index_files(mut out,p,depth+1) }
+}
+fn complete(mut a: App, force: bool) needs { Host } {
+    a.u.menu = Menu {}
+    let left = head(a.u.ed.text,a.u.ed.cursor)
+    if left.starts_with("/") && !left.contains(" ") && !left.contains("\n") {
+        let items = Vec.new<Choice>()
+        for choice in command_items() {
+            if choice.label.starts_with(left) { items.push(choice.clone()) }
+        }
+        if !items.is_empty() { picker(mut a,"Commands",items); return }
+    }
+    let marker = std.text.rfind(left,"@") ?? left.len()
+    let has_at = marker < left.len() && (marker == 0 || left.byte(marker-1) <= 32)
+    if !force && !has_at { return }
+    let start = if has_at { marker } else { word_left(left,left.len()) }
+    let query = if has_at { tail(left,start+1) } else { tail(left,start) }
+    if query.contains("\n") { return }
+    if a.u.file_index.is_empty() { index_files(mut a.u.file_index,".",0) }
+    let items = Vec.new<Choice>()
+    let rest = Vec.new<Choice>()
+    for p in a.u.file_index {
+        if !matches(p,query) { continue }
+        let choice = pick(p,p,if p.ends_with("/") { "folder" } else { "" })
+        if p.starts_with(query) { items.push(choice) } else { rest.push(choice) }
+        if items.len() >= 120 { break }
+    }
+    for item in rest {
+        if items.len() >= 120 { break }
+        items.push(item.clone())
+    }
+    if items.is_empty() {
+        if force { notify(mut a,"No matching files") }
+        return
+    }
+    picker(mut a,"Files",items)
+    a.u.menu.start = start
+    a.u.menu.end = a.u.ed.cursor
+}
+
+fn save_prefs(mut a: App, status: str) needs { Host } {
+    if settings(a.c) { notify(mut a,status) }
+    else { notify(mut a,"Error writing preferences") }
+}
+fn models_ready(mut a: App, which: str) needs { Host } {
+    if !a.e.models.is_empty() { a.u.catalog = a.e.models.clone() }
+    if a.u.catalog.is_empty() { notify(mut a,"No models available."); return }
+    let ix = model_index(a.u.catalog,a.c.prefs.model)
+    let idx = if ix < a.u.catalog.len() { ix } else { 0 }
+    let selected_model = a.u.catalog[idx].clone()
+    let op = head(which,which.find(" ") ?? which.len())
+    let arg = tail(which,op.len()).trim()
+    if op == "thinking" || op == "cycle-thinking" {
+        let value = arg.clone()
+        if op == "cycle-thinking" {
+            let active = if a.c.prefs.effort == "" { selected_model.preferred.clone() } else { a.c.prefs.effort.clone() }
+            let levels = selected_model.efforts.clone()
+            if levels.is_empty() { notify(mut a,"No configurable reasoning levels"); return }
+            value = levels[0].clone()
+            for i in 0..levels.len() {
+                if levels[i] == active { value = levels[(i+1)%levels.len()].clone() }
+            }
+        }
+        if value != "" {
+            if value != "default" && !selected_model.efforts.contains(value) { notify(mut a,"Unsupported reasoning effort"); return }
+            a.c.prefs.effort = if value == "default" { "" } else { value.clone() }
+            save_prefs(mut a,"Reasoning · $value")
+            return
+        }
+        let items = Vec.new<Choice>()
+        items.push(pick("default","default",selected_model.preferred))
+        for level in selected_model.efforts { items.push(pick(level,level,selected_model.id)) }
+        picker(mut a,"Thinking",items)
+        return
+    }
+    let items = Vec.new<Choice>()
+    let value = arg.clone()
+    if op == "next" || op == "previous" {
+        let n = a.u.catalog.len()
+        let order = Vec.new<str>()
+        for mid in a.c.prefs.scope {
+            if model_index(a.u.catalog,mid) < n { order.push(mid.clone()) }
+        }
+        if order.is_empty() { for m in a.u.catalog { order.push(m.id.clone()) } }
+        value = order[0].clone()
+        for i in 0..order.len() {
+            if order[i] == selected_model.id {
+                let j = if op == "next" { (i+1)%order.len() } else { (i+order.len()-1)%order.len() }
+                value = order[j].clone()
+            }
+        }
+    }
+    if value != "" {
+        let j = model_index(a.u.catalog,value)
+        if value != "default" && j >= a.u.catalog.len() { notify(mut a,"Unavailable model. Use /model to see choices."); return }
+        a.c.prefs.model = if value == "default" { "" } else { value.clone() }
+        let index = model_index(a.u.catalog,a.c.prefs.model)
+        if !a.u.catalog[index].efforts.contains(a.c.prefs.effort) { a.c.prefs.effort = "" }
+        a.u.last_model = a.u.catalog[index].id.clone()
+        save_prefs(mut a,"Model · $value")
+        return
+    }
+    if op == "scoped-models" {
+        a.u.old_scope = a.c.prefs.scope.clone()
+        for m in a.u.catalog {
+            let marker = if a.c.prefs.scope.contains(m.id) { "✓" } else { "·" }
+            items.push(pick("$marker ${m.id}",m.id,"Space toggle · Ctrl+S save"))
+        }
+        picker(mut a,"Model cycle",items)
+    } else {
+        items.push(pick("default","default",a.u.catalog[0].id))
+        for m in a.u.catalog {
+            let detail = if m.id == selected_model.id { "selected" } else { std.text.join(m.efforts," ") }
+            items.push(pick(m.id,m.id,detail))
+        }
+        picker(mut a,"Model",items)
+    }
+}
+
+fn request_models(mut a: App, which: str) needs { Host } {
+    if busy(a) { notify(mut a,"Choose a model between turns."); return }
+    if !a.e.models.is_empty() || !a.u.catalog.is_empty() { models_ready(mut a,which); return }
+    a.u.model_menu = which.clone()
+    launch(mut a,"",true)
+}
+
+fn tree_picker(mut a: App, fork: bool, filter: str, times: bool) {
+    let choices = Vec.new<Choice>()
+    let path = branch(a.session)
+    for i in 0..a.session.entries.len() {
+        let j = a.session.entries.len()-1-i
+        let entry = a.session.entries[j].clone()
+        let label = a.u.labels.get(entry.id) ?? ""
+        if (fork || filter == "user") && entry.role != "user" { continue }
+        if filter == "labels" && label == "" { continue }
+        if filter == "noTools" && entry.role == "tool" { continue }
+        let marker = if entry.id == a.session.meta.leaf { "●" } else if path.contains(j) { "│" } else { "↳" }
+        let value = if label != "" { label.clone() } else { head(entry.text.replace("\n"," "),80) }
+        let info = if times { "${entry.time}" } else { head(entry.id,7) }
+        choices.push(pick("$marker ${entry.role}  $value",entry.id,info))
+    }
+    picker(mut a,if fork { "Fork" } else { "Tree" },choices)
+    a.u.menu.filter = filter.clone()
+    a.u.menu.times = times
+}
+fn resume_picker(mut a: App, named: bool, path: bool, reverse: bool) needs { Host } {
+    let items = Vec.new<Choice>()
+    for s in saved_sessions(a.c) {
+        if named && s.name == "" { continue }
+        let suffix = if path { "${a.c.dir}/${s.id}.jsonl" } else { s.id.clone() }
+        items.push(pick(if s.name == "" { "(untitled)" } else { s.name.clone() },s.id,suffix))
+    }
+    picker(mut a,"Resume",items)
+    a.u.menu.filter = if named { "named" } else { "" }
+    a.u.menu.path = path
+    a.u.menu.reverse = reverse
+    filter_menu(mut a.u.menu)
+}
+
+fn switch_session(mut a: App, move s: Session) needs { Host } {
+    a.session = s
+    load_log(mut a.u,a.session)
+    a.u.labels = std.json.decode<Map<str,str>>(read_text("${a.c.dir}/${a.session.meta.id}.labels")) ?? Map.new()
+    a.e.tokens = 0
+    a.e.used = 0
+    a.e.window = 0
+    let name = a.session.meta.name.clone()
+    notify(mut a,if name != "" { "Session · $name" } else { "New session" })
+}
+fn navigate(mut a: App, value: str, fork: bool) needs { Host } {
+    let index = a.session.entries.len()
+    for i in 0..a.session.entries.len() {
+        if a.session.entries[i].id.starts_with(value) {
+            if index < a.session.entries.len() { notify(mut a,"Ambiguous entry ID"); return }
+            index = i
+        }
+    }
+    if index >= a.session.entries.len() { notify(mut a,"Entry not found"); return }
+    let target = a.session.entries[index].clone()
+    if fork {
+        let from = a.session.clone()
+        from.meta.leaf = target.parent.clone()
+        let new = clone_branch(a.c,from)
+        switch_session(mut a,new)
+        put(mut a.u.ed,target.text)
+    } else {
+        a.session.meta.leaf = target.id.clone()
+        load_log(mut a.u,a.session)
+        notify(mut a,"Branch selected. A new prompt will branch here.")
+    }
+    save_session(mut a)
+}
+
+fn choose(mut a: App, tab: bool) needs { Host } {
+    if a.u.menu.index >= a.u.menu.items.len() { return }
+    let item = a.u.menu.items[a.u.menu.index].clone()
+    let name = a.u.menu.name.clone()
+    let value = item.value.clone()
+    let start = a.u.menu.start
+    let end = a.u.menu.end
+    a.u.menu = Menu {}
+    match name {
+        "Commands" => {
+            if tab { put(mut a.u.ed,"$value ") }
+            else { put(mut a.u.ed,value); dispatch_input(mut a,false) }
+        },
+        "Files" => {
+            let dir = value.ends_with("/")
+            let text = if dir { "@$value" } else { "$value " }
+            replace_range(mut a.u.ed,start,end,text)
+            if dir { complete(mut a,false) }
+        },
+        "Model" => request_models(mut a,"model $value"),
+        "Thinking" => request_models(mut a,"thinking $value"),
+        "Tree" => navigate(mut a,value,false),
+        "Fork" => navigate(mut a,value,true),
+        "Resume" => command(mut a,"/resume $value"),
+        "Settings" | "Theme" => command(mut a,value),
+        "Confirm" => {
+            if value == "yes" { confirm(mut a) } else { notify(mut a,"Cancelled") }
+            a.u.pending_action = ""
+            a.u.pending_arg = ""
+        },
+        _ => {},
+    }
+}
