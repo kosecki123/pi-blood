@@ -48,6 +48,7 @@ fn run() -> u8 needs { Host } {
         s = previous
         if s.warning != "" { err(s.warning) }
     }
+    if c.action == "" && c.output == "rpc" { return rpc_mode(c,s) }
     if c.action == "" && !c.print { return interactive(c,s) }
     if c.action == "" {
         if Posix.stdin_tty() == 0 {

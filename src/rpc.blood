@@ -1,0 +1,284 @@
+namespace piblood
+
+// One JSON object per line. Replies are correlated independently of the
+// agent stream, so clients can query state or cancel while a tool runs.
+struct Protocol {
+    stream: Stream = Stream {}
+    shell: std.json.Value = .Null
+    eof: bool = false
+    stopping: bool = false
+}
+
+fn reply(req: std.json.Value, ok: bool, value: str) needs { std.sys.Stdio } {
+    let key = string(req,"type")
+    let id = field(req,"id")
+    let prefix = if id.is_null() { "" } else { "\"id\":${id.encode()}," }
+    let payload = if ok { "\"data\":$value" } else { "\"error\":${q(value)}" }
+    line("{$prefix\"type\":\"response\",\"command\":${q(key)},\"success\":$ok,$payload}")
+}
+
+fn wire_model(m: Model) -> str {
+    "{\"provider\":\"openai-codex\",\"id\":${q(m.id)},\"name\":${q(m.id)},\"reasoning\":${!m.efforts.is_empty()},\"input\":${if m.images { "[\"text\",\"image\"]" } else { "[\"text\"]" }}}"
+}
+fn state_data(a: App) -> str {
+    let h = a.session.meta.clone()
+    let file = if a.c.save { q(session_path(a.c,a.session)) } else { "null" }
+    let n = a.e.steering.len()+a.u.follow.len()
+    let model = if a.c.prefs.model == "" { a.e.model.clone() } else { a.c.prefs.model.clone() }
+    let selection = if model == "" { "" } else { "\"model\":{\"provider\":\"openai-codex\",\"id\":${q(model)} }," }
+    "{$selection\"isStreaming\":${a.e.busy},\"isCompacting\":false,\"sessionId\":${q(h.id)},\"sessionName\":${q(h.name)},\"sessionFile\":$file,\"messageCount\":${branch(a.session).len()},\"pendingMessageCount\":$n,\"thinkingLevel\":${q(a.c.prefs.effort)},\"tokens\":{\"total\":${h.tokens}},\"autoCompactionEnabled\":true,\"followUpMode\":\"one-at-a-time\",\"steeringMode\":\"one-at-a-time\"}"
+}
+fn wire_message(ent: Entry) -> str {
+    let content = if ent.role == "user" { q(ent.text) } else { content_text(ent.text) }
+    let role = if ent.role == "tool" { "toolResult" } else { ent.role.clone() }
+    let extra = if ent.role == "tool" { ",\"toolName\":${q(ent.tool)},\"toolCallId\":${q(ent.call)},\"isError\":${ent.failed}" } else { "" }
+    "{\"role\":${q(role)},\"content\":$content,\"timestamp\":${ent.time}$extra}"
+}
+fn wire_entry(ent: Entry) -> str {
+    let parent = if ent.parent == "" { "null" } else { q(ent.parent) }
+    let t = std.num.clamp(ent.time,0,9000000000000)
+    let stamp = std.time.format_rfc3339(std.time.Timestamp {ns:t*1000000})
+    "{\"type\":\"message\",\"id\":${q(ent.id)},\"parentId\":$parent,\"timestamp\":${q(stamp)},\"message\":${wire_message(ent)}}"
+}
+fn rpc_transcript(s: Session, req: std.json.Value) -> Outcome {
+    let key = string(req,"type")
+    let rows = Vec.new<str>()
+    if key == "get_messages" || key == "get_fork_messages" {
+        for i in branch(s) {
+            let ent = s.entries[i].clone()
+            if key == "get_messages" { rows.push(wire_message(ent)) }
+            else if ent.role == "user" { rows.push("{\"entryId\":${q(ent.id)},\"text\":${q(ent.text)}}") }
+        }
+        return good("{\"messages\":${json_list(rows)}}")
+    }
+    let cursor = string(req,"since")
+    let ready = cursor == ""
+    for ent in s.entries {
+        if ready { rows.push(wire_entry(ent)) }
+        if ent.id == cursor { ready = true }
+    }
+    if !ready { return bad("Unknown entry cursor.") }
+    good("{\"entries\":${json_list(rows)},\"leafId\":${q(s.meta.leaf)}}")
+}
+
+fn rpc_models(mut a: App, req: std.json.Value) -> Outcome needs { Host } {
+    if a.e.models.is_empty() && !a.e.busy {
+        let inspect = begin(a.c,mut a.session,"","",true)
+        loop {
+            if !inspect.busy { break }
+            if Posix.signal() != 0 { cancel(mut inspect,a.c,mut a.session); break }
+            tick(mut inspect,a.c,mut a.session)
+            if inspect.busy { let _ = Posix.wait(25,0) }
+        }
+        if inspect.code != 0 { return bad(inspect.error) }
+        a.e.models = inspect.models.clone()
+    }
+    if a.e.models.is_empty() { return bad("Catalog is still loading.") }
+    let key = string(req,"type")
+    if key == "get_available_models" {
+        let items = Vec.new<str>()
+        for m in a.e.models { items.push(wire_model(m)) }
+        return good("{\"models\":${json_list(items)}}")
+    }
+    let n = a.e.models.len()
+    let i = model_index(a.e.models,a.c.prefs.model)
+    if i >= n { i = 0 }
+    if key == "set_model" || key == "cycle_model" {
+        if key == "set_model" {
+            let provider = string(req,"provider")
+            if provider != "" && provider != "openai-codex" { return bad("Only openai-codex is available.") }
+            i = model_index(a.e.models,string(req,"modelId"))
+            if i >= n { return bad("Unknown model.") }
+        } else { i = (i+1)%n }
+        a.c.prefs.model = a.e.models[i].id.clone()
+        if !a.e.models[i].efforts.contains(a.c.prefs.effort) { a.c.prefs.effort = "" }
+        return good(wire_model(a.e.models[i]))
+    }
+    let levels = a.e.models[i].efforts.clone()
+    if key == "get_available_thinking_levels" { return good("{\"levels\":${std.json.encode(levels)}}") }
+    let effort = string(req,"level")
+    if key == "cycle_thinking_level" {
+        if levels.is_empty() { return bad("No supported reasoning levels.") }
+        effort = levels[0].clone()
+        for j in 0..levels.len() { if levels[j] == a.c.prefs.effort { effort = levels[(j+1)%levels.len()].clone() } }
+    }
+    if !levels.contains(effort) { return bad("Unknown reasoning level.") }
+    a.c.prefs.effort = effort.clone()
+    good("{\"level\":${q(effort)}}")
+}
+
+fn rpc_prompt(mut a: App, mut proto: Protocol, req: std.json.Value) -> Outcome needs { Host } {
+    let message = string(req,"message")
+    if message.trim() == "" { return bad("Missing message.") }
+    if a.u.busy_job.active { return bad("A Bash command is running.") }
+    let imgs = field(req,"images")
+    if a.e.busy {
+        if imgs.len() > 0 { return bad("Attach an image between runs.") }
+        let key = string(req,"type")
+        let how = if key == "prompt" { string(req,"streamingBehavior") } else { key }
+        if how == "steer" { a.e.steering.push(message) }
+        else if how == "followUp" || how == "follow_up" { a.u.follow.push(message) }
+        else { return bad("Specify streamingBehavior=steer or followUp while busy.") }
+        return good(r#"{"disposition":"queued"}"#)
+    }
+    if imgs.len() > 0 {
+        if imgs.len() != 1 || !imgs.is_array() { return bad("Send one image per request.") }
+        let image = imgs.at(0) ?? .Null
+        let data = string(image,"data")
+        let mime = string(image,"mimeType")
+        let bytes = std.enc.base64_decode_vec(data,.Standard) ?? []
+        if bytes.len() == 0 || bytes.len() > 8388608 || !["image/png","image/jpeg","image/gif","image/webp"].to_vec().contains(mime) {
+            return bad("Invalid or oversized image.")
+        }
+        a.u.image = "[clipboard PNG]"
+        a.u.draft_image = "data:$mime;base64,$data"
+    }
+    proto.stream = Stream {}
+    launch(mut a,message,false)
+    good(r#"{"disposition":"started"}"#)
+}
+
+fn rpc_action(mut a: App, mut proto: Protocol, req: std.json.Value) -> Outcome needs { Host } {
+    let key = string(req,"type")
+    match key {
+        "get_state" | "get_session_stats" => return good(state_data(a)),
+        "get_messages" | "get_fork_messages" | "get_entries" => return rpc_transcript(a.session,req),
+        "get_last_assistant_text" => {
+            let last = last_answer(a.session)
+            let value = if last == "" { "null" } else { q(last) }
+            return good("{\"text\":$value}")
+        },
+        "get_commands" => {
+            let cmds = Vec.new<str>()
+            for item in command_items() {
+                cmds.push("{\"name\":${q(tail(item.value,1))},\"description\":${q(item.detail)},\"source\":\"builtin\"}")
+            }
+            return good("{\"commands\":${json_list(cmds)}}")
+        },
+        "clear_queue" => {
+            let count: u64 = if a.e.steering_sent && !a.e.steering.is_empty() { 1 } else { 0 }
+            let pending = a.e.steering.slice(count,a.e.steering.len())
+            let payload = "{\"steering\":${std.json.encode(pending)},\"followUp\":${std.json.encode(a.u.follow)}}"
+            a.e.steering = a.e.steering.slice(0,count)
+            a.u.follow.clear()
+            return good(payload)
+        },
+        "prompt" | "steer" | "follow_up" => return rpc_prompt(mut a,mut proto,req),
+        "abort" => { cancel(mut a.e,a.c,mut a.session); return good("{}") },
+        "abort_bash" => {
+            if a.u.busy_job.active { Posix.stop(2); a.u.busy_job.code = 130; a.u.busy_job.active = false }
+            return good("{}")
+        },
+        "shutdown" => { cancel_ui(mut a); proto.stopping = true; return good("{}") },
+        _ => {},
+    }
+    if busy(a) || !a.e.events.is_empty() { return bad("Wait for the current run to settle.") }
+    match key {
+        "set_model" | "cycle_model" | "get_available_models" | "set_thinking_level" | "cycle_thinking_level" | "get_available_thinking_levels" => return rpc_models(mut a,req),
+        "bash" => {
+            if !a.c.shell || !a.c.tools.contains("bash") { return bad("Bash requires --allow-shell.") }
+            let cmd = string(req,"command")
+            a.u.busy_job = start_job(cmd,60)
+            if !a.u.busy_job.active { return bad("Cannot start Bash.") }
+            proto.shell = req.clone()
+            return good("")
+        },
+        "new_session" => a.session = fresh(a.c),
+        "clone" => a.session = clone_branch(a.c,a.session),
+        "set_session_name" => a.session.meta.name = head(string(req,"name"),160),
+        "compact" => compact(mut a.session,string(req,"customInstructions")),
+        "switch_session" => {
+            if !a.c.save { return bad("Session persistence disabled.") }
+            let path = string(req,"sessionPath")
+            let key = path.replace("${a.c.dir}/","").replace(".jsonl","")
+            if key == "" { return bad("Missing sessionPath.") }
+            let .Some(next) = resume(a.c,key) else { return bad("Session not found in project.") }
+            a.session = next
+        },
+        "fork" => {
+            let id = string(req,"entryId")
+            for i in branch(a.session) {
+                if a.session.entries[i].id != id || a.session.entries[i].role != "user" { continue }
+                let text = a.session.entries[i].text.clone()
+                let s = a.session.clone()
+                s.meta.leaf = s.entries[i].parent.clone()
+                a.session = clone_branch(a.c,s)
+                if !remember(a.c,mut a.session) { return bad("Session write failed.") }
+                return good("{\"text\":${q(text)},\"cancelled\":false}")
+            }
+            return bad("Unknown user entry.")
+        },
+        "export_html" => {
+            let path = string(req,"outputPath")
+            if path == "" { path = "pi-blood-${a.session.meta.id}.html" }
+            if exists(path) || !path.ends_with(".html") || !save_text(path,transcript(a.session,true)) { return bad("Choose a new .html file.") }
+            return good("{\"path\":${q(path)}}")
+        },
+        _ => return bad("Unsupported RPC command."),
+    }
+    if !remember(a.c,mut a.session) { return bad("Session write failed.") }
+    if key == "compact" {
+        let summary = a.session.entries[a.session.entries.len()-1].text.clone()
+        return good("{\"summary\":${q(summary)}}")
+    }
+    good(r#"{"cancelled":false}"#)
+}
+
+fn rpc_tick(mut a: App, mut proto: Protocol) needs { Host } {
+    if !proto.shell.is_null() {
+        if a.u.busy_job.active { let _ = drain_job(mut a.u.busy_job,mut a.e.buf) }
+        if !a.u.busy_job.active {
+            let j = a.u.busy_job.clone()
+            let result = job_result(j)
+            append(mut a.session,"tool",result.text,"bash",new_id(),"{\"command\":${q(j.command)}}",!result.ok)
+            if !remember(a.c,mut a.session) { reply(proto.shell,false,"Session write failed.") }
+            else { reply(proto.shell,true,"{\"output\":${q(result.text)},\"exitCode\":${j.code},\"cancelled\":${j.code == 130},\"truncated\":${j.truncated}}") }
+            proto.shell = .Null
+        }
+    }
+    tick(mut a.e,a.c,mut a.session)
+    let done = false
+    for ev in a.e.events {
+        if ev.kind == .Done { done = true }
+        project_event(mut proto.stream,ev,a.c,a.e.code)
+    }
+    a.e.events.clear()
+    if done && !proto.stopping {
+        if !a.e.steering.is_empty() {
+            let prompt = std.text.join(a.e.steering,"\n")
+            proto.stream = Stream {}
+            launch(mut a,prompt,false)
+        } else if !a.u.follow.is_empty() {
+            let prompt = a.u.follow.remove(0) ?? ""
+            proto.stream = Stream {}
+            launch(mut a,prompt,false)
+        }
+    }
+}
+
+fn rpc_mode(move c: Config, move s: Session) -> u8 needs { Host } {
+    let a = App {c,session:s}
+    let proto = Protocol {}
+    let frames = Frames {}
+    let buf = Vec.filled<u8>(65536,0)
+    loop {
+        if Posix.signal() != 0 { cancel_ui(mut a); proto.stopping = true }
+        rpc_tick(mut a,mut proto)
+        if proto.stopping || (proto.eof && !busy(a) && a.e.events.is_empty()) { break }
+        let _ = Posix.wait(30,if proto.eof { 0 } else { 1 })
+        if proto.eof { continue }
+        let n = take_bytes(0,0,mut buf)
+        if n == 0 { continue }
+        if n < 0 { proto.eof = true }
+        let rows = if n < 0 { feed(mut frames,"\n") } else { feed(mut frames,buf.view_of()[0..n.to_u64()]) }
+        if frames.bad { cancel_ui(mut a); err("Malformed or oversized RPC input"); return 2 }
+        for row in rows {
+            let req = parse(row)
+            let result = rpc_action(mut a,mut proto,req)
+            if !result.ok || result.text != "" { reply(req,result.ok,result.text) }
+            rpc_tick(mut a,mut proto)
+            if proto.stopping { break }
+        }
+    }
+    0
+}

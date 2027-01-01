@@ -63,15 +63,15 @@ Build a coding agent that can fix a failing test from the command line, then giv
 
 - [ ] **T12 — Finish terminal interactions.** Add focus management, overlays, mouse scrolling, selection, configurable shortcuts, /hotkeys, themes and accessible low-color output. Test keyboard-only operation, IME composition and terminals missing enhanced key support.
 - [ ] **T13 — Support images and clipboard workflows.** Handle paste, drag-and-drop, inline previews and /copy. Check model and terminal capabilities separately. Show a useful fallback when images or clipboard access are unavailable.
-- [ ] **T14 — Finish session utilities.** Add local HTML and JSONL export, inspectable diagnostics and a reviewed sharing flow. Test sharing against a mock destination. Show what will leave the machine and require explicit confirmation before upload.
+- [x] **T14 — Finish session utilities.** Add local HTML and JSONL export, inspectable diagnostics and a reviewed sharing flow. Test sharing against a mock destination. Show what will leave the machine and require explicit confirmation before upload.
 - [ ] **T15 — Audit upstream parity.** Inventory the pinned usage guide, slash commands and keybindings. Map each built-in interaction within the account scope to a test, including less common commands and dialogs. Implement missing native interactions. Track features that depend on optional external services or extensions separately and label unsupported cases in the UI.
 - [ ] **T16 — Release the full TUI.** Run the H16 suite plus pseudo-terminal replays and manual checks in two terminal emulators. Exercise fullscreen and regular modes, long transcripts, rapid resize, cancellation, offline failure and terminal recovery. Publish the tested compatibility matrix with the local release notes. Close only when every in-scope built-in TUI workflow has a passing check or a documented, agreed exception.
 
 ## Follow-ups outside the two releases
 
-- [ ] **F01** — Implement Pi’s bidirectional RPC mode and test a client driving a complete session.
+- [x] **F01** — Implement Pi’s bidirectional RPC mode and test a client driving a complete session.
 - [ ] **F02** — Evaluate extensions, MCP, skills and package compatibility separately. Decide how to handle TypeScript plugins without making Node a requirement for the Blood binary.
-- [ ] **F03** — Evaluate importing existing Pi sessions using copies and a read-only compatibility test before touching original data.
+- [x] **F03** — Evaluate importing existing Pi sessions using copies and a read-only compatibility test before touching original data.
 
 ## Reference baseline
 
