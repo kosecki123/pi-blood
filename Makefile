@@ -1,6 +1,6 @@
 BLOOD ?= .local/blood
 PREFIX ?= $(HOME)/.local
-.PHONY: all bootstrap build dev check test live install terminal-test
+.PHONY: all bootstrap build dev check test live install terminal-test dist
 all: build
 
 bootstrap:
@@ -36,3 +36,6 @@ live: build
 install: build
 	install -d "$(PREFIX)/bin"
 	install -m 755 bin/pi-blood "$(PREFIX)/bin/pi-blood"
+
+dist:
+	python3 scripts/release.py

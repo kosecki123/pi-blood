@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="856" height="664" viewBox="0 0 856 664" role="img" aria-labelledby="title desc">
+<title id="title">Pi Blood fixes a cart total and runs three tests</title>
+<desc id="desc">An offline model fixture reads cart.py, changes sum(prices[:-1]) to sum(prices), and runs check.py successfully. Rendered from a terminal capture.</desc>
+<rect x="1" y="1" width="854" height="662" rx="16" fill="#13141b" stroke="#34343f" stroke-width="2"/>
+<path d="M2 46V17Q2 2 17 2H839Q854 2 854 17V46Z" fill="#23242e"/>
+<circle cx="27" cy="24" r="6" fill="#ff7973"/><circle cx="48" cy="24" r="6" fill="#fac05d"/><circle cx="69" cy="24" r="6" fill="#68ca83"/>
+<g font-family="Menlo, Consolas, monospace" font-size="17.5" fill="#ECECF4" xml:space="preserve">
+<text x="428" y="29" font-size="14" fill="#b7b6c3" text-anchor="middle">shopping-cart  —  pi-blood</text>
+<text x="38.0" y="77" fill="#ff8787" font-weight="bold">π  pi-blood</text>
+<text x="154.6" y="77" fill="#b3b3c0">   …/demo/examples/shopping-cart  in memory  ·  shell enabled</text>
+<path d="M32 94h792" stroke="#41414c" stroke-width="1.3"/>
+<text x="48.6" y="121" fill="#afd7ff" font-weight="bold">You</text>
+<text x="27.4" y="143">  Fix the missing last item in total() and run the tests.</text>
+<text x="48.6" y="182" fill="#87d7af">✓ read  cart.py</text>
+<text x="48.6" y="204" fill="#b3b3c0">def total(prices):</text>
+<text x="48.6" y="226" fill="#b3b3c0">    return sum(prices[:-1])</text>
+<text x="48.6" y="282" fill="#87d7af">✓ edit  cart.py</text>
+<text x="48.6" y="304" fill="#b3b3c0">Edited cart.py</text>
+<text x="48.6" y="326" fill="#afd7ff" font-weight="bold">@@ line 2 @@</text>
+<text x="48.6" y="348" fill="#ff8787">-     return sum(prices[:-1])</text>
+<text x="48.6" y="370" fill="#afd787">+     return sum(prices)</text>
+<text x="48.6" y="409" fill="#87d7af">✓ bash  python3 -B check.py</text>
+<text x="48.6" y="431" fill="#b3b3c0">3 tests passed</text>
+<text x="48.6" y="470" fill="#b3b3c0">[exit 0]</text>
+<text x="48.6" y="509" fill="#ff8787" font-weight="bold">Pi</text>
+<text x="27.4" y="531">  verified</text>
+<text x="38.0" y="570" fill="#b3b3c0">Ready</text>
+<text x="38.0" y="592" fill="#ff8787" font-weight="bold">› </text>
+<text x="59.2" y="592" fill="#b3b3c0">Ask Pi…</text>
+<path d="M32 609h792" stroke="#41414c" stroke-width="1.3"/>
+<text x="38.0" y="636" fill="#b3b3c0">fixture                                           0% context · 25 tokens</text>
+</g>
+</svg>

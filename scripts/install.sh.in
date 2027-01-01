@@ -1,0 +1,106 @@
+#!/bin/sh
+# Pi Blood @TAG@ for Apple Silicon. Inspect this file before running it.
+# This installer pins the version and archive SHA-256 at build time.
+
+fail() {
+    printf 'pi-blood: %s\n' "$*" >&2
+    exit 1
+}
+
+fetch() {
+    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 \
+        --connect-timeout 15 --max-time 180 --output "$2" "$1"
+}
+
+main() {
+    set -eu
+    tag='@TAG@'
+    expected='@SHA256@'
+    repository='github.com/@REPO@'
+    case "$tag" in v[0-9]*) ;; *) fail 'Use install.sh from a release.' ;; esac
+    archive=pi-blood-macos-arm64.tar.gz
+    local_file=
+    with_codex=no
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --with-codex) with_codex=yes ;;
+            --archive)
+                [ "$#" -ge 2 ] && [ -f "$2" ] || fail 'Expected --archive followed by a file.'
+                local_file=$2
+                shift ;;
+            -h|--help)
+                printf '%s\n' 'Usage: sh install.sh [--with-codex] [--archive FILE]' \
+                    'Install Pi Blood in ~/.local/bin. The optional flag runs the official Codex installer only if Codex is missing.'
+                exit 0 ;;
+            *) fail "Unknown argument: $1" ;;
+        esac
+        shift
+    done
+
+    case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64) ;;
+        Darwin-x86_64)
+            [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] ||
+                fail 'This build requires Apple Silicon.' ;;
+        *) fail 'This release supports Apple Silicon Macs with macOS 15 or later.' ;;
+    esac
+    os=$(sw_vers -productVersion)
+    [ "${os%%.*}" -ge 15 ] || fail 'macOS 15 or later is required.'
+    case "${HOME-}" in /*) ;; *) fail 'HOME must be an absolute path.' ;; esac
+    bin=$HOME/.local/bin
+    docs=$HOME/.local/share/pi-blood
+    mkdir -p "$bin" "$docs"
+    for target in "$bin/pi-blood" "$docs/LICENSE" "$docs/THIRD_PARTY_NOTICES.txt"; do
+        if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+            fail "Refusing to replace a link or special file: $target"
+        fi
+    done
+    work=$(mktemp -d "$bin/.pi-blood.XXXXXXXX")
+    trap 'rm -rf "$work"' 0
+    trap 'exit 1' HUP INT TERM
+
+    if [ -z "$local_file" ] && [ "${0##*/}" = install.sh ]; then
+        sibling=$(dirname "$0")/$archive
+        if [ -f "$sibling" ]; then local_file=$sibling; fi
+    fi
+    if [ -n "$local_file" ]; then
+        cat < "$local_file" > "$work/$archive"
+    else
+        command -v gh >/dev/null 2>&1 || fail 'Install the GitHub CLI or pass --archive FILE.'
+        gh release download "$tag" --repo "$repository" --pattern "$archive" --output "$work/$archive" ||
+            fail "Could not download $tag. Check gh auth status and your repository access."
+    fi
+    actual=$(shasum -a 256 < "$work/$archive")
+    [ "${actual%% *}" = "$expected" ] || fail 'SHA-256 mismatch. The existing installation is unchanged.'
+    tar -xzf "$work/$archive" -C "$work" pi-blood LICENSE THIRD_PARTY_NOTICES.txt
+    [ -f "$work/pi-blood" ] && [ -s "$work/LICENSE" ] && [ -s "$work/THIRD_PARTY_NOTICES.txt" ] || fail 'Incomplete archive.'
+    chmod 755 "$work/pi-blood"
+    [ "$("$work/pi-blood" --version)" = "pi-blood ${tag#v}" ] || fail 'The new executable failed its version check.'
+
+    old_path=$PATH
+    PATH="$bin:$PATH"
+    export PATH
+    if [ "$with_codex" = yes ] && ! command -v codex >/dev/null 2>&1; then
+        printf '%s\n' 'Installing Codex CLI with the official OpenAI installer...'
+        fetch https://chatgpt.com/codex/install.sh "$work/codex.sh" || fail 'Could not fetch the Codex installer.'
+        env -u GH_TOKEN -u GITHUB_TOKEN CODEX_NON_INTERACTIVE=1 CODEX_INSTALL_DIR="$bin" sh "$work/codex.sh" --release 0.180.0
+        command -v codex >/dev/null 2>&1 || fail 'Codex setup did not finish. Install Codex CLI and retry.'
+    fi
+    mv -f "$work/LICENSE" "$docs/LICENSE"
+    mv -f "$work/THIRD_PARTY_NOTICES.txt" "$docs/THIRD_PARTY_NOTICES.txt"
+    mv -f "$work/pi-blood" "$bin/pi-blood"
+    printf 'Installed Pi Blood %s in %s\n' "$tag" "$bin"
+    if [ "$(PATH=$old_path command -v pi-blood || true)" != "$bin/pi-blood" ]; then
+        printf '%s\n' 'For this terminal, run the following command and add it to your shell profile to keep it.' \
+            'export PATH="$HOME/.local/bin:$PATH"'
+    fi
+    if ! command -v codex >/dev/null 2>&1; then
+        printf '%s\n' 'Codex CLI is required. Install it first with the official installer.' \
+            'curl -fsSL https://chatgpt.com/codex/install.sh | sh'
+    fi
+    printf '%s\n' 'Run pi-blood login if needed and choose Sign in with ChatGPT.' \
+        'Run pi-blood in your project to begin.'
+}
+
+# Only begin once the entire function has arrived on stdin.
+main "$@"

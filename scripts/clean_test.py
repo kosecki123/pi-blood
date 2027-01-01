@@ -9,9 +9,9 @@ root=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as base:
     copy=Path(base)/"pi-blood"
     copy.mkdir()
-    for directory in ("src","native","tests","scripts"):
+    for directory in ("src","native","tests","scripts","licenses"):
         shutil.copytree(root/directory,copy/directory,ignore=shutil.ignore_patterns("__pycache__"))
-    for f in ("Makefile","package.blood"):
+    for f in ("Makefile","package.blood","LICENSE","THIRD_PARTY_NOTICES.md"):
         shutil.copy2(root/f,copy/f)
     (copy/".local").mkdir()
     for f in (root/".local").glob("blood-*.tar.gz"):

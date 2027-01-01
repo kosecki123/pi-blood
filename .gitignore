@@ -5,3 +5,9 @@ bin/
 .DS_Store
 __pycache__/
 *.pyc
+dist/
+.env
+.env.*
+!.env.example
+.pi-blood/
+.codex/auth.json
