@@ -20,7 +20,10 @@ fn headless(c: Config, mut s: Session) -> u8 needs { Host } {
         if c.action == "models" {
             for m in e.models { write_out("${m.id}  ${std.text.join(m.efforts,", ")}\n") }
         }
-    } else if !json { write_out("${e.final_text}\n") }
+    } else if !json {
+        let answer = if Posix.stdout_tty() == 1 { printable(e.final_text) } else { e.final_text.clone() }
+        write_out("$answer\n")
+    }
     0
 }
 
@@ -37,7 +40,7 @@ fn run() -> u8 needs { Host } {
             return 0
         },
         "sessions" => {
-            for f in saved_sessions(c) { write_out("${f.id}  ${f.name}\n") }
+            for f in saved_sessions(c) { write_out("${clean(f.id)}  ${clean(f.name)}\n") }
             return 0
         },
         _ => {},

@@ -206,6 +206,23 @@ fn highlight(s: str, theme: str) -> str {
 }
 
 fn rich(row: Row, theme: str) -> str {
+    if row.style == "pixels" {
+        let values = std.enc.hex_decode_vec(row.text) ?? []
+        let rendered = ""
+        for i in 0..values.len()/6 {
+            let px = i*6
+            let upper = 16+values[px].to_u64()/43*36+values[px+1].to_u64()/43*6+values[px+2].to_u64()/43
+            let lower = 16+values[px+3].to_u64()/43*36+values[px+4].to_u64()/43*6+values[px+5].to_u64()/43
+            if theme == "mono" {
+                let lum = values[px].to_u64()+values[px+1].to_u64()+values[px+2].to_u64()
+                let scale = [" ","░","▒","▓","█"]
+                rendered.push(scale[lum/154])
+            } else {
+                rendered.push("\x1b[38;5;$upper;48;5;${lower}m▀")
+            }
+        }
+        return "$rendered\x1b[0m"
+    }
     if row.style == "syntax" { return highlight(row.text,theme) }
     if !row.markdown { return paint(row.text,row.style,theme) }
     let out = ""
@@ -227,7 +244,10 @@ fn rich(row: Row, theme: str) -> str {
     out
 }
 
-fn push_block(mut rows: Vec<Row>, b: Block, w: u64, expanded: bool, thoughts: bool) {
+@derive(Copy) struct DisplayOptions { expanded: bool = true, thoughts: bool = true }
+fn push_block(mut rows: Vec<Row>, b: Block, w: u64, opts: DisplayOptions) {
+    let expanded = opts.expanded
+    let thoughts = opts.thoughts
     if b.tag == "thinking" && !thoughts { return }
     let label = match b.tag {
         "user" => "You", "assistant" => "Pi", "thinking" => "Reasoning",
@@ -243,13 +263,21 @@ fn push_block(mut rows: Vec<Row>, b: Block, w: u64, expanded: bool, thoughts: bo
         _ => "quiet",
     }
     if label != "" { rows.push(Row {text:clip(clean(label),w),style:tone}) }
+    if b.tag == "pixels" {
+        for pixels in b.text.split("\n") {
+            rows.push(Row {text:head(pixels,w*12),style:"pixels"})
+        }
+        rows.push(Row {text:""})
+        return
+    }
     let tool = b.tag == "tool" || b.tag == "private" || b.tag == "shell"
     let text = if tool && !expanded { head(b.text,2048) } else { capped(b.text,131072) }
     let lines = text.replace("\r\n","\n").split("\n")
     let begin = rows.len()
+    let peek: u64 = if b.title.starts_with("edit ") { 7 } else { 3 }
     let fenced = false
     for raw in lines {
-        if tool && !expanded && rows.len() >= begin+3 { break }
+        if tool && !expanded && rows.len() >= begin+peek { break }
         let part = clean(raw.replace("\t","    "))
         let markdown = b.tag == "assistant" && !fenced
         let style = if tool || b.tag == "summary" || b.tag == "thinking" { "quiet" } else { "" }
@@ -266,12 +294,12 @@ fn push_block(mut rows: Vec<Row>, b: Block, w: u64, expanded: bool, thoughts: bo
         else if tool && part.starts_with("- ") { style = "red" }
         else if tool && part.starts_with("@@") { style = "user" }
         for piece in split_width(part,w) {
-            if tool && !expanded && rows.len() >= begin+3 { break }
+            if tool && !expanded && rows.len() >= begin+peek { break }
             rows.push(Row {text:piece.clone(),style:style.clone(),markdown:markdown && style == ""})
         }
         if rows.len() > begin+5000 { rows.push(Row {text:"… display limit",style:"quiet"}); break }
     }
-    if tool && !expanded && (lines.len() > 3 || text.len() < b.text.len() || text.str_width() > 3*w) {
+    if tool && !expanded && (lines.len() > peek || text.len() < b.text.len() || text.str_width() > peek*w) {
         rows.push(Row {text:clip("… Ctrl+O to expand",w),style:"quiet"})
     }
     rows.push(Row {text:""})

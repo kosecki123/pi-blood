@@ -33,6 +33,7 @@ fn launch(mut a: App, prompt: str, inspect: bool) needs { Host } {
     a.u.dirty = true
     a.e = begin(a.c,mut a.session,prompt,a.u.image,inspect)
     if !inspect {
+        a.u.file_index.clear()
         if a.u.image == "[clipboard PNG]" { a.e.clipboard_png = a.u.draft_image.clone() }
         a.u.image = ""
         a.u.draft_image = ""
@@ -54,6 +55,7 @@ fn event_ui(mut u: Ui, ev: Event) {
         .Result => {
             let title = u.tool.clone()
             add_block(mut u,"tool",ev.text,title,ev.failed)
+            u.file_index.clear()
             u.output = ""
             u.tool = ""
         },
@@ -73,6 +75,7 @@ fn event_ui(mut u: Ui, ev: Event) {
             }
             add_block(mut u,"error",ev.text,"",true)
             u.partial = ""
+            u.file_index.clear()
             u.output = ""
             u.tool = ""
             u.thinking = ""
@@ -80,7 +83,7 @@ fn event_ui(mut u: Ui, ev: Event) {
         .Done => {
             u.status = if ev.failed { "Stopped · review the transcript" } else { "Ready" }
         },
-        .Usage => {},
+        .Usage | .Retry | .Retried => {},
     }
 }
 
@@ -136,7 +139,7 @@ fn local_tick(mut a: App) needs { Host } {
         add_block(mut a.u,"private",result.text,cmd,!result.ok)
     } else {
         add_block(mut a.u,"shell",result.text,cmd,!result.ok)
-        append(mut a.session,"tool",result.text,"bash",new_id(),"{\"command\":${q(cmd)}}",!result.ok)
+        append(mut a.session,"tool",result.text,Call {name:"bash",id:new_id(),args:"{\"command\":${q(cmd)}}" },!result.ok)
         save_session(mut a)
     }
     a.u.output = ""
@@ -159,7 +162,8 @@ fn external_editor(mut a: App) needs { Host } {
     if !mkdir(a.c.home) || !save_text(tmp,a.u.ed.text) { notify(mut a,"Error creating editor buffer"); return }
     let code = external(mut a,["/bin/sh","-c","exec $command \"$$1\"","editor",tmp.clone()],1)
     let data: Option<str> = try std.sys.Fs.read_text(tmp)
-    let _ = try std.sys.Fs.remove(tmp)
+    let removed = try std.sys.Fs.remove(tmp)
+    if removed.is_err() { notify(mut a,"Error removing temporary draft: $tmp") }
     if code == 0 {
         if data is .Some(v) {
             snapshot(mut a.u.ed)
@@ -176,6 +180,10 @@ fn dispatch_input(mut a: App, follow: bool) needs { Host } {
         put(mut a.u.ed,"Describe the attached image.")
     }
     if a.u.busy_job.active || (a.e.busy && a.e.inspect) { notify(mut a,"Wait for the active command."); return }
+    if a.e.busy && (a.u.ed.text.starts_with("!") || a.u.ed.text.starts_with("/")) {
+        notify(mut a,"Local commands wait until the run ends. Your draft is preserved.")
+        return
+    }
     let value = submitted(mut a.u.ed)
     a.u.menu = Menu {}
     if a.e.busy {
@@ -185,7 +193,7 @@ fn dispatch_input(mut a: App, follow: bool) needs { Host } {
     }
     if value.starts_with("/") { command(mut a,value); return }
     if value.starts_with("!!") {
-        let _ = try a.u.ed.history.pop()
+        if !a.u.ed.history.is_empty() { let _ = a.u.ed.history.try_remove(a.u.ed.history.len()-1) }
         start_shell(mut a,tail(value,2),true)
         return
     }
@@ -227,7 +235,7 @@ fn scroll(mut u: Ui, up: bool, amount: u64) {
 
 fn handle(mut a: App, k: Key) needs { Host } {
     a.u.dirty = true
-    let name = a.c.prefs.bindings.get(k.name) ?? k.name.clone()
+    let name = key_for(a,k)
     if name == "ctrl+z" {
         leave(mut a.u)
         Posix.suspend()
@@ -264,6 +272,10 @@ fn handle(mut a: App, k: Key) needs { Host } {
         "ctrl+o" => { a.u.expanded = !a.u.expanded; invalidate(mut a.u) },
         "ctrl+t" => { a.u.thoughts = !a.u.thoughts; invalidate(mut a.u) },
         "ctrl+g" => external_editor(mut a),
+        "older" => browse(mut a.u.ed,true),
+        "newer" => browse(mut a.u.ed,false),
+        "half-up" | "half-down" => { let n = a.u.screen.height/2; scroll(mut a.u,name == "half-up",n) },
+        "line-up" | "line-down" => scroll(mut a.u,name == "line-up",1),
         "wheel-up" => scroll(mut a.u,true,3),
         "wheel-down" => scroll(mut a.u,false,3),
         "pageUp" => { let n = a.u.screen.height; scroll(mut a.u,true,n) },
@@ -300,7 +312,7 @@ fn interactive(move c: Config, move s: Session) -> u8 needs { Host } {
         ui_tick(mut a)
         let now = Posix.now()
         if a.u.dirty || (busy(a) && now-last >= 100) {
-            window(mut a.u,a.c,a.e)
+            window(mut a.u,a.c,a.e,a.session)
             last = now
         }
         let delay: i32 = if busy(a) || decoder.raw.len() > 0 { 25 } else { 110 }

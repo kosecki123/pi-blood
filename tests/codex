@@ -85,6 +85,16 @@ for raw in sys.stdin:
             print("{bad",flush=True)
         elif case=="disconnect":
             sys.exit()
+        elif case=="bad-envelope":
+            send(unexpected=True)
+        elif case=="stale-turn":
+            send(id=91,method="item/tool/call",params=dict(threadId="t1",turnId="past",callId="stale",
+                 tool="write",arguments={"path":"unexpected","content":"oops"}))
+        elif case=="comment-only":
+            notify("item/completed",item={"type":"agentMessage","text":"About to make a change"})
+            tool("read",{"path":"no-file"})
+        elif case=="tool-drop":
+            tool("bash",{"command":"echo once >> once.txt"})
         elif case=="error":
             notify("error",error={"message":"demo failure"},willRetry=False)
         elif case=="limit":
@@ -109,10 +119,12 @@ for raw in sys.stdin:
             notify("item/reasoning/summaryTextDelta",delta="Summary ready")
             notify("account/rateLimits/updated",rateLimits={"primary":{"windowDurationMins":300,"usedPercent":15}})
             answer("# Result\n**Done**\n```python\nprint(42)\n```\n"+"Hello 世界 é 🩸\n"*40)
-        elif case in ("fix","stale"):
-            cmd={"command":"python3 -B check.py"}
+        elif case=="daily" and "recall" in prompt:
+            answer("remembered" if "verified" in prompt else "lost")
+        elif case in ("fix","stale","daily"):
+            cmd={"command":("sleep 0.5; " if case=="daily" else "")+"python3 -B check.py"}
             steps=[("bash",cmd),("read",{"path":"add.py"}),
-                   ("edit",{"path":"add.py","oldText":"a - b" if case=="fix" else "not present","newText":"a + b"}),
+                   ("edit",{"path":"add.py","oldText":"a - b" if case!="stale" else "not present","newText":"a + b"}),
                    ("bash",cmd)]
             next_step()
         elif case=="duplicate":
@@ -127,12 +139,16 @@ for raw in sys.stdin:
             answer("4")
     elif m=="turn/steer":
         send(id=i,result={"turnId":"r1"})
-        answer("steered")
+        if case!="daily":answer("steered")
     elif m=="turn/interrupt":
         sys.exit()
     elif "result" in row:
         results.append(row["result"])
         if case=="duplicate":
             tool("bash",{"command":"echo ran >> ran.txt"})
+        elif case=="tool-drop":
+            sys.exit()
+        elif case=="comment-only":
+            notify("turn/completed",turn={"status":"completed"})
         else:
             next_step()

@@ -2,9 +2,26 @@
 
 A local coding agent built in Blood for ChatGPT subscribers. Run it from the project you want to work on. The CLI, agent state, file tools, session tree and terminal interface are implemented in Blood. A small native C layer binds POSIX process groups, pipes, terminal controls and file descriptors. The installed Codex app server handles ChatGPT authentication and model transport. Node.js and Python are unnecessary at runtime.
 
+## Start here
+
+From any existing project folder, run `pi-blood` for interactive editing. Use `pi-blood --read-only` to explore. If the task calls for running tests or other shell commands, start with `pi-blood --allow-shell`. Use Ctrl+D in an empty editor to return to your shell. Start with `pi-blood -c` to continue where you left off.
+
+| In the terminal | Action |
+| --- | --- |
+| Enter, Ctrl+J, Ctrl+G | Send, insert a newline, or open your external editor |
+| `@`, Tab, `/` | Choose a file, complete a path, or find a command |
+| Ctrl+L, Shift+Tab | Choose an account model or change reasoning effort |
+| Ctrl+O, Ctrl+T | Expand tool output or show available reasoning summaries |
+| Escape, Alt+Enter, Alt+Up | Stop, queue a follow-up, or restore a queued draft |
+| `/tree`, `/fork`, `/resume` | Navigate a branch, fork a message or pick a session |
+| `/settings`, `/hotkeys` | Choose display preferences or inspect shortcuts |
+| `/session`, `/export demo.html` | See session details or export a readable transcript |
+
+For shell-enabled sessions, prefix a command with `!` to include its output in the next model request. Use `!!` to display output only in the current terminal. A local command can still affect your files and shell environment. Image input supports `/image relative/path.png`, file drops and Ctrl+V on macOS. Choose an image-capable model before submitting.
+
 ## Build and run
 
-Tested on Apple Silicon with Command Line Tools, Blood 0.0.30 and Codex CLI 0.180.0. The build downloads the pinned Blood release into ${PWD}/.local and verifies its SHA-256 digest. The Linux downloads are pinned too, but this release was developed on macOS.
+Tested on Apple Silicon with Command Line Tools, Blood 0.0.30 and Codex CLI 0.180.0. The build downloads the pinned Blood release into `.local/` and verifies its SHA-256 digest. The Linux downloads are pinned too, but this release was developed on macOS.
 
 ```sh
 make build
@@ -35,9 +52,19 @@ Use `./bin/pi-blood` before installation. Install Codex CLI separately and put `
 
 `pi-blood sessions` lists project session IDs. Use `-c` for the most recent or `-r ID` for a unique prefix. Each prompt starts a fresh isolated Codex thread with a bounded transcript of the selected branch. Tool arguments and results are kept together. Older context can drop out of the model input while the local session retains the original records. A concurrent edit to the session stops saving instead of overwriting another writer. A partial last record can be recovered. The transport never replays a recorded tool call on resume.
 
+### RPC example
+
+```sh
+printf '%s\n' '{"id":"1","type":"prompt","message":"Explain this folder"}' \
+  | pi-blood --read-only --no-session --mode rpc
+```
+
+Keep stdin open to send more requests. Each response has your request ID and an acceptance or rejection. A prompt continues asynchronously until `agent_settled`. Other requests include `get_state`, `get_messages`, `get_tree`, `steer`, `follow_up`, `abort` and `shutdown`. See [compatibility and release notes](docs/compatibility.md) for the upstream differences, keybindings and account limits.
+
 ## Development
 
 ```sh
+make check                     # type checking, lint and C compiler diagnostics
 make test                      # Blood unit tests, offline Python integration tests
 make live                      # uses ChatGPT and allows Bash in temporary example projects
 python3 scripts/clean_test.py  # builds and tests a separate copy
@@ -50,5 +77,7 @@ npm install --prefix .local/reference --ignore-scripts --no-audit --no-fund @ear
 python3 scripts/reference.py
 python3 scripts/bench.py
 ```
+
+For terminal QA, `npm install --prefix .local/emulators --ignore-scripts @xterm/headless@6.0.0 @xterm/addon-unicode11@0.9.0` sets up the optional replay dependency. With tmux installed, run `make terminal-test`. All test-only dependencies are outside the installed executable.
 
 See [the backlog](BACKLOG.md) and [validation notes](docs/validation.md).

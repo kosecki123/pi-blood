@@ -8,7 +8,7 @@ import time
 import unittest
 
 TESTS = Path(__file__).resolve().parent
-BIN = TESTS.parent / "bin/pi-blood"
+BIN = Path(os.environ.get("PI_BLOOD_TEST_BINARY",TESTS.parent / "bin/pi-blood")).resolve()
 
 
 class Sandbox(unittest.TestCase):
@@ -66,6 +66,11 @@ class Cli(Sandbox):
         self.call("--model","invalid","hi",code=1)
         self.call("--thinking","invalid","hi",code=1)
         self.assertNotIn("ignored",self.trace.read_text())
+
+    def test_protocol_failures_do_not_run_stale_tools_or_claim_success(self):
+        for case in ("bad-envelope","stale-turn","comment-only"):
+            self.assertFalse(self.call("-p","do",case=case,code=1).stdout)
+        self.assertFalse((self.cwd/"unexpected").exists())
 
     def test_pi_reference(self):
         (self.cwd/"demo.txt").write_text("4\n")

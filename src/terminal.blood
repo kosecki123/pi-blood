@@ -4,7 +4,11 @@ fn dimensions(mut u: Ui) needs { Posix } {
     let x = std.num.clamp(Posix.size(0).to_u64(),1,1000)
     let y = std.num.clamp(Posix.size(1).to_u64(),1,500)
     if x != u.screen.cols || y != u.screen.rows {
-        if u.screen.scroll > 0 { u.screen.anchor = u.screen.offset }
+        if u.screen.scroll > 0 {
+            // Input can arrive in the same poll cycle as a resize. Honor the
+            // requested scroll position even before the next frame is painted.
+            u.screen.anchor = u.screen.total-std.num.min(u.screen.total,u.screen.height+u.screen.scroll)
+        }
         u.screen.cols = x
         u.screen.rows = y
         u.screen.last.clear()
@@ -63,8 +67,16 @@ fn cursor_pos(row: u64, col: u64) -> str { "\x1b[${row+1};${col+1}H" }
 
 fn draw_rows(mut screen: Screen, rows: Vec<str>, y: u64, x: u64, advance: u64) needs { std.sys.Stdio } {
     let buf = "\x1b[?25l"
-    if advance > 0 && !screen.full && !screen.last.is_empty() {
-        buf.push("${cursor_pos(screen.rows-1,0)}${std.text.repeat("\n",std.num.min(advance,screen.rows))}")
+    if advance > 0 && !screen.full {
+        // Commit the rows leaving the viewport to the terminal's own history.
+        // Each newline scrolls one completed row, never the editor or footer.
+        let end = std.num.min(screen.offset,screen.rendered.len())
+        let start = end-std.num.min(end,advance)
+        for i in start..end {
+            let text = screen.rendered[i].text.clone()
+            if screen.rendered[i].style == "pixels" { text = "[image]" }
+            buf.push("\x1b[H\x1b[2K  $text${cursor_pos(screen.rows-1,0)}\n")
+        }
         screen.last.clear()
     }
     for i in 0..std.num.min(screen.rows,rows.len()) {
@@ -76,7 +88,7 @@ fn draw_rows(mut screen: Screen, rows: Vec<str>, y: u64, x: u64, advance: u64) n
     screen.last = rows.clone()
 }
 
-fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
+fn window(mut u: Ui, c: Config, e: Engine, s: Session) needs { Host } {
     u.dirty = false
     let h = u.screen.rows
     let cols = u.screen.cols
@@ -93,9 +105,24 @@ fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
     let title = if c.readonly { "read only" } else if c.shell && c.tools.contains("bash") { "shell enabled" }
         else if c.tools.is_empty() { "chat only" } else if c.tools.contains("write") || c.tools.contains("edit") { "file edits" } else { "restricted" }
     let folder = clean(c.root)
+    let label = if !c.save { "in memory" } else if s.meta.name != "" { clean(s.meta.name) } else { "" }
     let tag = if w > 42 { "π  pi-blood" } else { "π" }
-    let right = if w > 36 { "  $title" } else { "" }
+    let right = if w > 62 && label != "" { "  ${clip(label,w/4)}  ·  $title" } else if w > 34 { "  $title" } else { "" }
     let rest = w-tag.str_width()
+    let available = if right.str_width()+8 <= rest { rest-right.str_width() } else { rest }
+    if folder.str_width()+3 > available && available > 4 {
+        let index = folder.len()
+        let width: u64 = 4
+        loop {
+            if index == 0 { break }
+            let j = prev(folder,index)
+            let step = folder[j..index].str_width()
+            if width+step > available { break }
+            width = width+step
+            index = j
+        }
+        folder = "…${tail(folder,index)}"
+    }
     lines.push(" ${paint(tag,"brand",theme)}${paint(pair("   $folder",right,rest),"quiet",theme)}")
     lines.push(" ${paint(std.text.repeat("─",w),"line",theme)}")
     let (edrows,cy,cx) = editor_rows(u.ed,textw)
@@ -106,7 +133,7 @@ fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
     let body_h = h-5-editor_h-list_h
     let old_total = u.screen.total
     for j in u.screen.frozen..u.log.len() {
-        push_block(mut u.screen.rendered,u.log[j],textw,u.expanded,u.thoughts)
+        push_block(mut u.screen.rendered,u.log[j],textw,DisplayOptions { expanded:u.expanded,thoughts:u.thoughts })
     }
     u.screen.frozen = u.log.len()
     let live = Vec.new<Row>()
@@ -125,9 +152,9 @@ fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
             }
         }
     }
-    if u.thoughts && u.thinking != "" { push_block(mut live,Block {tag:"thinking",text:u.thinking.clone()},textw,true,true) }
-    if u.partial != "" { push_block(mut live,Block {tag:"assistant",text:u.partial.clone()},textw,true,true) }
-    if u.tool != "" { push_block(mut live,Block {tag:"working",text:head(u.output,16000),title:"… ${u.tool}"},textw,true,false) }
+    if u.thoughts && u.thinking != "" { push_block(mut live,Block {tag:"thinking",text:u.thinking.clone()},textw,DisplayOptions {}) }
+    if u.partial != "" { push_block(mut live,Block {tag:"assistant",text:u.partial.clone()},textw,DisplayOptions {}) }
+    if u.tool != "" { push_block(mut live,Block {tag:"working",text:head(u.output,16000),title:"… ${u.tool}"},textw,DisplayOptions {thoughts:false}) }
     let committed = u.screen.rendered.len()
     let total = committed + live.len()
     u.screen.total = total
@@ -146,7 +173,7 @@ fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
         if idx >= total { lines.push(""); continue }
         let row = if idx < committed { u.screen.rendered[idx].clone() } else { live[idx-committed].clone() }
         let chosen = u.screen.mark != std.u64.MAX && idx >= std.num.min(u.screen.mark,u.screen.focus) && idx <= std.num.max(u.screen.mark,u.screen.focus)
-        if chosen || (u.searching && u.search != "" && matches(row.text,u.search)) {
+        if row.style != "pixels" && (chosen || (u.searching && u.search != "" && matches(row.text,u.search))) {
             lines.push("  ${paint(row.text,"active",theme)}")
         } else { lines.push("  ${rich(row,theme)}") }
     }
@@ -159,6 +186,7 @@ fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
         let queue = e.steering.len()+u.follow.len()
         status = "$spin $what  ${elapsed}s    Esc stop"
         if queue > 0 { status.push("    $queue queued · Alt+↑ restore") }
+        if u.status.starts_with("Local commands") { status = u.status.clone() }
     }
     if u.screen.scroll > 0 { status = "$status · ↑ ${u.screen.scroll} lines above latest    Ctrl+End to follow" }
     if u.image != "" { status = "▧  ${u.image}    /detach to remove · $status" }
@@ -197,10 +225,12 @@ fn window(mut u: Ui, c: Config, e: Engine) needs { Host } {
     let level = if c.prefs.effort == "" { "" } else { " · ${c.prefs.effort}" }
     let usage = if e.window > 0 { "${std.num.min(e.used,1000000000)*100/e.window}% context · " } else { "" }
     let limits = if e.limits == "" || w < 93 { "" } else { " · ${e.limits}" }
-    let suffix = "$usage${e.tokens} tokens$limits"
+    let total_tokens = s.meta.tokens + if e.busy { e.tokens } else { 0 }
+    let suffix = "$usage$total_tokens tokens$limits"
     lines.push(" ${paint(pair(clean("$model$level"),clean(suffix),w),"quiet",theme)}")
-    let advance = if offset > u.screen.pushed && u.screen.scroll == 0 { offset-u.screen.pushed } else { 0 }
-    u.screen.pushed = std.num.max(offset,u.screen.pushed)
+    let pending = std.num.min(committed,offset)
+    let advance = if pending > u.screen.pushed && u.screen.scroll == 0 { pending-u.screen.pushed } else { 0 }
+    u.screen.pushed = u.screen.pushed+advance
     let cursor_y = if u.searching || (menu && u.menu.name != "Commands" && u.menu.name != "Files") { y-1 } else { y }
     let cursor_x = if u.searching { 7+u.search.str_width() } else if cursor_y != y { 4+u.menu.name.str_width()+u.menu.query.str_width() } else { 3+cx }
     draw_rows(mut u.screen,lines,cursor_y,cursor_x,advance)

@@ -1,0 +1,144 @@
+namespace piblood
+
+// The left column is Pi's public configuration key. The other two columns
+// route custom bindings to the correct focus owner and built-in handler.
+fn actions() -> str {
+    r#"tui.editor.cursorUp|editor|up
+tui.editor.cursorDown|editor|down
+tui.editor.historyPrevious|editor|older
+tui.editor.historyNext|editor|newer
+tui.editor.cursorLeft|editor|left
+tui.editor.cursorRight|editor|right
+tui.editor.cursorWordLeft|editor|alt+left
+tui.editor.cursorWordRight|editor|alt+right
+tui.editor.cursorLineStart|editor|home
+tui.editor.cursorLineEnd|editor|end
+tui.editor.jumpForward|editor|ctrl+]
+tui.editor.jumpBackward|editor|ctrl+alt+]
+tui.editor.pageUp|editor|pageUp
+tui.editor.pageDown|editor|pageDown
+tui.editor.deleteCharBackward|editor|backspace
+tui.editor.deleteCharForward|editor|delete
+tui.editor.deleteWordBackward|editor|ctrl+w
+tui.editor.deleteWordForward|editor|alt+d
+tui.editor.deleteToLineStart|editor|ctrl+u
+tui.editor.deleteToLineEnd|editor|ctrl+k
+tui.editor.yank|editor|ctrl+y
+tui.editor.yankPop|editor|alt+y
+tui.editor.undo|editor|ctrl+-
+tui.input.newLine|editor|shift+enter
+tui.input.submit|editor|enter
+tui.input.tab|editor|tab
+tui.input.copy|editor|ctrl+c
+tui.select.up|picker|up
+tui.select.down|picker|down
+tui.select.pageUp|picker|pageUp
+tui.select.pageDown|picker|pageDown
+tui.select.confirm|picker|enter
+tui.select.cancel|picker|escape
+tui.altScreen.pageUp|editor|pageUp
+tui.altScreen.pageDown|editor|pageDown
+tui.altScreen.halfPageUp|editor|half-up
+tui.altScreen.halfPageDown|editor|half-down
+tui.altScreen.lineUp|editor|line-up
+tui.altScreen.lineDown|editor|line-down
+tui.altScreen.previousPrompt|editor|ctrl+up
+tui.altScreen.nextPrompt|editor|ctrl+down
+tui.altScreen.search|editor|ctrl+shift+f
+tui.altScreen.searchNext|search|enter
+tui.altScreen.searchPrevious|search|shift+enter
+tui.altScreen.searchClose|search|escape
+tui.altScreen.top|editor|ctrl+home
+tui.altScreen.bottom|editor|ctrl+end
+app.interrupt|editor|escape
+app.clear|editor|ctrl+c
+app.exit|editor|ctrl+d
+app.suspend|editor|ctrl+z
+app.editor.external|editor|ctrl+g
+app.clipboard.pasteImage|editor|ctrl+v
+app.session.new|editor|/new
+app.session.tree|editor|/tree
+app.session.fork|editor|/fork
+app.session.resume|editor|/resume
+app.session.togglePath|Resume|ctrl+p
+app.session.toggleSort|Resume|ctrl+s
+app.session.toggleNamedFilter|Resume|ctrl+n
+app.session.rename|Resume|ctrl+r
+app.session.delete|Resume|ctrl+d
+app.session.deleteNoninvasive|Resume|ctrl+backspace
+app.model.select|editor|ctrl+l
+app.model.cycleForward|editor|ctrl+p
+app.model.cycleBackward|editor|alt+p
+app.models.save|Model cycle|ctrl+s
+app.thinking.cycle|editor|shift+tab
+app.thinking.save|Thinking|ctrl+s
+app.thinking.toggle|editor|ctrl+t
+app.tools.expand|editor|ctrl+o
+app.message.copy|editor|ctrl+x
+app.message.followUp|editor|alt+enter
+app.message.dequeue|editor|alt+up
+app.tree.foldOrUp|Tree|ctrl+left
+app.tree.unfoldOrDown|Tree|ctrl+right
+app.tree.editLabel|Tree|label
+app.tree.toggleLabelTimestamp|Tree|times
+app.tree.filter.default|Tree|ctrl+d
+app.tree.filter.noTools|Tree|ctrl+t
+app.tree.filter.userOnly|Tree|ctrl+u
+app.tree.filter.labeledOnly|Tree|ctrl+l
+app.tree.filter.all|Tree|ctrl+a
+app.tree.filter.cycleForward|Tree|ctrl+o
+app.tree.filter.cycleBackward|Tree|ctrl+shift+o
+app.models.enableAll|Model cycle|ctrl+a
+app.models.clearAll|Model cycle|ctrl+x
+app.models.toggleProvider|Model cycle|ctrl+p
+app.models.reorderUp|Model cycle|alt+up
+app.models.reorderDown|Model cycle|alt+down"#
+}
+
+fn load_bindings(data: str) -> Map<str,str> {
+    let bindings = Map.new<str,str>()
+    if data == "" { return bindings }
+    let config = parse(data)
+    for row in actions().split("\n") {
+        let parts = row.split("|")
+        let assigned = field(config,parts[0])
+        if assigned.is_null() { continue }
+        let keys = Vec.new<str>()
+        if assigned.is_str() { keys.push(assigned.as_str() ?? "") }
+        else if assigned.is_array() { keys = std.json.decode<Vec<str>>(assigned.encode()) ?? [] }
+        for key in keys {
+            if key == "" || key == "text" || key == "paste" { continue }
+            let normalized = key.replace("shift+ctrl+","ctrl+shift+")
+            bindings.insert("${parts[1]}/$normalized",parts[2].clone())
+        }
+    }
+    bindings
+}
+fn key_for(a: App, key: Key) -> str {
+    let menu = a.u.menu.name.clone()
+    let focus = if a.u.searching { "search" } else if menu == "" { "editor" } else { menu }
+    let candidate = if key.name == "text" { key.text.clone() } else { key.name.clone() }
+    if a.c.custom.len() > 0 && candidate.len() < 48 {
+        let target = a.c.custom.get("$focus/$candidate") ?? ""
+        if target != "" { return target }
+        if menu != "" {
+            let general = a.c.custom.get("picker/$candidate") ?? ""
+            if general != "" { return general }
+        }
+    }
+    a.c.prefs.bindings.get(key.name) ?? key.name.clone()
+}
+
+test "each configurable action accepts a key or a list and preserves focus" {
+    let names = Set.new<str>()
+    for line in actions().split("\n") {
+        let part = line.split("|")
+        assert part.len() == 3
+        assert names.insert(part[0].clone())
+        let configured = load_bindings("{${q(part[0])}:[\"alt+j\",\"alt+k\"]}")
+        assert configured.get("${part[1]}/alt+k")? == part[2]
+        assert configured.get("${part[1]}/alt+j")? == part[2]
+    }
+    assert names.len() == 90
+    assert load_bindings(r#"{"app.session.new":"ctrl+n"}"#).get("editor/ctrl+n")? == "/new"
+}

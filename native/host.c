@@ -34,6 +34,7 @@ uint64_t pb_now(void) {
 }
 int pb_signal(void) { int n=pending; pending=0; return n; }
 int pb_tty(void) { return isatty(0) && isatty(1); }
+int pb_isout(void) { return isatty(1); }
 int pb_isin(void) { return isatty(0); }
 int pb_size(int which) {
     struct winsize s;
@@ -70,7 +71,7 @@ void pb_stop(int k) {
 }
 static void cleanup(void) {
     if(raw) {
-        const char *s="\033[0m\033[?25h\033[?2004l\033[?1002l\033[?1006l\033[?1049l";
+        const char *s="\033[0m\033[?25h\033[<u\033[?2004l\033[?1002l\033[?1006l\033[?1049l";
         write(1,s,strlen(s)); pb_term(0);
     }
     for(int i=1;i<8;i++) pb_stop(i);

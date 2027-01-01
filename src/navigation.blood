@@ -82,7 +82,7 @@ fn tree_keys(mut a: App, name: str, text: str) -> bool needs { Host } {
     let id = menu_value(a.u.menu)
     let filter = a.u.menu.filter.clone()
     let times = a.u.menu.times
-    if name == "text" && text == "L" && id != "" {
+    if ((name == "text" && text == "L") || name == "label") && id != "" {
         a.u.menu = Menu {name:"Label",saved:id}
         return true
     }
@@ -108,10 +108,11 @@ fn tree_keys(mut a: App, name: str, text: str) -> bool needs { Host } {
         "ctrl+o" => match filter { "" => "noTools", "noTools" => "user", "user" => "labels", _ => "" },
         "ctrl+shift+o" => match filter { "" => "labels", "labels" => "user", "user" => "noTools", _ => "" },
         "text" if text == "T" => filter.clone(),
+        "times" => filter.clone(),
         _ => return false,
     }
-    let next_filter = if filter == which && text != "T" { "" } else { which }
-    tree_picker(mut a,false,next_filter,if text == "T" { !times } else { times })
+    let next_filter = if filter == which && text != "T" && name != "times" { "" } else { which }
+    tree_picker(mut a,TreeOptions { filter:next_filter, times:if text == "T" || name == "times" { !times } else { times } })
     true
 }
 
@@ -125,9 +126,9 @@ fn picker_keys(mut a: App, name: str, text: str) -> bool needs { Host } {
         let rev = a.u.menu.reverse
         let named = a.u.menu.filter == "named"
         match name {
-            "ctrl+p" => resume_picker(mut a,named,!path,rev),
-            "ctrl+s" => resume_picker(mut a,named,path,!rev),
-            "ctrl+n" => resume_picker(mut a,!named,path,rev),
+            "ctrl+p" => resume_picker(mut a,SessionOptions {named,path:!path,reverse:rev}),
+            "ctrl+s" => resume_picker(mut a,SessionOptions {named,path,reverse:!rev}),
+            "ctrl+n" => resume_picker(mut a,SessionOptions {named:!named,path,reverse:rev}),
             "ctrl+r" if id != "" => a.u.menu = Menu {name:"Rename",saved:id},
             "ctrl+d" | "ctrl+backspace" if id != "" => ask(mut a,"archive",id,"Move $id to the session archive"),
             _ => return false,
@@ -142,7 +143,7 @@ fn picker_keys(mut a: App, name: str, text: str) -> bool needs { Host } {
             a.u.labels.insert(target,value)
             let p = "${a.c.dir}/${a.session.meta.id}.labels"
             if a.c.save && !save_text(p,std.json.encode(a.u.labels)) { notify(mut a,"Could not save label"); return true }
-            tree_picker(mut a,false,"",false)
+            tree_picker(mut a,TreeOptions {})
         } else {
             if target == a.session.meta.id { a.session.meta.name = value; save_session(mut a) }
             else {
@@ -153,7 +154,7 @@ fn picker_keys(mut a: App, name: str, text: str) -> bool needs { Host } {
                     if !remember(a.c,mut other) { notify(mut a,"Could not rename session"); return true }
                 }
             }
-            resume_picker(mut a,false,false,false)
+            resume_picker(mut a,SessionOptions {})
         }
         return true
     }
@@ -179,6 +180,15 @@ fn overlay_key(mut a: App, k: Key, name: str) -> bool needs { Host } {
         a.u.pending_action = ""
         a.u.pending_arg = ""
         return true
+    }
+    if menu == "Confirm" && a.u.pending_action == "share" {
+        if name == "pageUp" || name == "pageDown" || name == "wheel-up" || name == "wheel-down" {
+            let amount = if name.starts_with("wheel") { 3 } else { a.u.screen.height }
+            scroll(mut a.u,name == "pageUp" || name == "wheel-up",amount)
+            return true
+        }
+        if name == "ctrl+home" { a.u.screen.scroll = a.u.screen.total; return true }
+        if name == "ctrl+end" { a.u.screen.scroll = 0; return true }
     }
     if picker_keys(mut a,name,k.text) { return true }
     match name {
@@ -250,7 +260,7 @@ fn shortcut(mut a: App, k: Key, name: str) -> bool needs { Host } {
         "paste" | "text" => {
             let value = k.text.trim()
             let lower = std.text.ascii_lower_str(value)
-            if (lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") || lower.ends_with(".gif")) && value.starts_with("/") && !value.contains("\n") {
+            if (lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") || lower.ends_with(".gif")) && value.starts_with("/") && !value.starts_with("/image ") && !value.contains("\n") && (name == "paste" || value.starts_with("${a.c.root}/")) {
                 attach(mut a,value)
             } else { return false }
         },

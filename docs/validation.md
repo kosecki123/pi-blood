@@ -26,3 +26,40 @@ Median of five samples after one warm-up on the development Mac using `scripts/b
 | Pi Blood headless | 4.7 ms | 48.9 ms | 14.8 MiB | 602,581 byte executable |
 
 Artifact sizes exclude dependencies such as Node, native modules and Codex. The released TUI binary has additional code.
+## Interactive release checks
+
+Run `make check` for the Blood type checker, linter and C compiler diagnostics. The final macOS release was rebuilt in a disposable folder using only source files and the verified compiler archive. The unit and integration suites are independent of Pi's network services. The live smoke test is separate and consumes ChatGPT usage.
+
+| Area | Check |
+| --- | --- |
+| Build | Apple Silicon, Blood 0.0.30. Native executable linked against libSystem, CoreFoundation, CoreGraphics and ImageIO. Codex CLI 0.180.0 runs as a separate process. |
+| Unit tests | 11 Blood tests in release and AddressSanitizer builds, including Unicode, exact changes, event framing, process handling, branches, terminal safety, HTML escaping and key configuration. |
+| Integration | 48 Python integration tests running the executable. CLI and RPC protocol faults, tool policy, child cleanup, temporary project fixes, branch persistence, overlays, exports, imports, simulated authentication, placeholder clipboard and mock gist responses. |
+| T1 | A live tmux session ran a failing `python3 -B check.py`, edited only `add.py`, then ran the same check successfully. An independent run also passed. Expanded diff, window resize, a change to low reasoning effort and a follow-up all worked. The original shell accepted input after Ctrl+D. |
+| T2 | A single PTY workflow selected a project file, queued steering during an active command, verified the fix, changed reasoning, named and cloned the session, restarted and recalled the change. Separate tests covered both command prefixes, cancellation and local-only drafts. |
+| T3 | 32 frames in tmux 3.8a and 32 in xterm.js 6.0.0. Both regular and fullscreen modes exercised a long transcript, resizing, scroll position, menu focus, model disconnect, Escape and shell restoration. Reviewed screen captures include a 37 × 11 viewport. |
+| Interoperability | The pinned Pi source inventory contains 26 slash commands, 90 keyboard action identifiers and 33 RPC command names. See [the compatibility matrix](compatibility.md) for test mapping, deliberate differences, dependencies and limitations. |
+| Follow-ups | F01 uses the live stdin/stdout RPC client tests. F02 is the integration decision in the matrix. F03 imports synthetic copies and verifies the original bytes remain unchanged. No personal Pi history or credentials were migrated. |
+
+### Final benchmark
+
+The same harness rerun after adding the TUI and RPC. Results include process launch and helper overhead. They do not predict the time spent waiting for inference.
+
+| Implementation | Version command | Offline turn | Peak RSS, offline | Artifact |
+| --- | ---: | ---: | ---: | ---: |
+| Pi 1.12.0 | 173.5 ms | 238.8 ms | 116.9 MiB | 10,386,226 bytes of bundled JS |
+| Pi Blood 0.1.0 | 6.6 ms | 46.6 ms | 14.9 MiB | 885,877 byte executable |
+
+### Reproduction
+
+```sh
+make check
+.local/blood test --release
+.local/blood test --asan
+python3 scripts/clean_test.py --live
+make terminal-test
+python3 scripts/audit.py .local/pi
+python3 scripts/bench.py
+```
+
+Install optional test dependencies as described in the [README](../README.md). The audit takes a checkout of the pinned upstream source. The default location is `.local/pi`. The screen scripts save local synthetic frames to `.local/screens.json` and `.local/tmux.json`. The `--live` flag exercises the account and grants the model shell access in temporary project directories.

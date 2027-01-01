@@ -1,7 +1,7 @@
 namespace piblood
 
 @derive(Copy, Eq)
-enum Kind { Begin, Model, Text, Reasoning, Call, Output, Result, Answer, Error, Done, Usage, Steering }
+enum Kind { Begin, Model, Text, Reasoning, Call, Output, Result, Answer, Error, Done, Usage, Steering, Retry, Retried }
 
 struct Event {
     kind: Kind
@@ -26,6 +26,8 @@ struct Engine {
     code: u8 = 0
     error: str = ""
     deadline: u64 = 0
+    retries: u64 = 0
+    reconnect_at: u64 = 0
     prompt: str = ""
     prior: str = ""
     image: str = ""
@@ -53,6 +55,7 @@ struct Engine {
     account_only: bool = false
     steering: Vec<str> = []
     steering_sent: bool = false
+    steered: bool = false
 }
 
 fn emit(mut e: Engine, kind: Kind, text: str) {
@@ -68,6 +71,7 @@ fn finish(mut e: Engine, c: Config, mut s: Session, code: u8, reason: str) needs
     e.busy = false
     Posix.stop(2)
     Posix.stop(1)
+    if e.retries > 0 { e.events.push(Event {kind:.Retried,text:"${e.retries}",failed:code != 0}) }
     e.code = code
     e.error = reason.clone()
     if !e.inspect {
@@ -98,7 +102,7 @@ fn begin(c: Config, mut s: Session, prompt: str, image: str, inspect: bool) -> E
     let e = Engine { busy:true, inspect, account_only:c.action == "status", prompt:prompt.clone(),
         image:image.clone(), deadline:Posix.now()+c.timeout*1000 }
     if !inspect {
-        e.prior = history(s,96000)
+        e.prior = history(s,if c.auto_compact { 96000 } else { 1048576 })
         let request = if image == "" { prompt.clone() } else { "$prompt\n[image: $image]" }
         emit(mut e,.Begin,request)
         note(mut s,"user",request)
@@ -107,14 +111,18 @@ fn begin(c: Config, mut s: Session, prompt: str, image: str, inspect: bool) -> E
             return e
         }
     }
+    connect(mut e,c,mut s)
+    e
+}
+
+fn connect(mut e: Engine, c: Config, mut s: Session) needs { Host } {
     let rc = spawn(1,["codex","app-server","--forced-login-method","chatgpt"],2)
     if rc != 0 {
         finish(mut e,c,mut s,1,"Cannot start codex. Install Codex CLI and run pi-blood login.")
-        return e
+        return
     }
     let init = r#"{"clientInfo":{"name":"pi_blood","title":"Pi Blood","version":"0.1.0"},"capabilities":{"experimentalApi":true}}"#
     if !rpc_send("initialize",1,init) { finish(mut e,c,mut s,1,"Cannot initialize Codex.") }
-    e
 }
 
 fn model_list(data: std.json.Value) -> Vec<Model> {
@@ -236,6 +244,7 @@ fn response(mut e: Engine, c: Config, mut s: Session, id: u64, v: std.json.Value
         5 => e.turn = string(field(v,"turn"),"id"),
         6 => {
             e.steering_sent = false
+            e.steered = true
             if !e.steering.is_empty() {
                 let msg = e.steering.remove(0) ?? ""
                 note(mut s,"user",msg)
@@ -248,7 +257,7 @@ fn response(mut e: Engine, c: Config, mut s: Session, id: u64, v: std.json.Value
 }
 fn tool_done(mut e: Engine, c: Config, mut s: Session, result: Outcome) needs { Host } {
     let a = e.current.clone()
-    append(mut s,"tool",result.text,a.name,a.id,a.args,!result.ok)
+    append(mut s,"tool",result.text,a,!result.ok)
     e.events.push(Event {kind:.Result, name:a.name.clone(),call:a.id.clone(),text:result.text.clone(),failed:!result.ok})
     if !remember(c,mut s) { finish(mut e,c,mut s,1,"Could not save a tool result. Check the project before retrying."); return }
     let body = "{\"id\":${a.rpc},\"result\":{\"success\":${result.ok},\"contentItems\":[{\"type\":\"inputText\",\"text\":${q(result.text)}}]}}\n"
@@ -265,6 +274,8 @@ fn execute_next(mut e: Engine, c: Config, mut s: Session) needs { Host } {
     }
     let _ = e.seen.insert(a.id.clone())
     e.current = a.clone()
+    // A commentary message preceding a tool is not the final answer.
+    e.final_text = ""
     e.calls = e.calls + 1
     e.events.push(Event {kind:.Call,name:a.name.clone(),call:a.id.clone(),args:a.args.clone()})
     let args = parse(a.args)
@@ -307,6 +318,10 @@ fn receive(mut e: Engine, c: Config, mut s: Session, line: str) needs { Host } {
         return
     }
     if method == "" {
+        if id.as_u64().is_none() || field(msg,"result").is_null() {
+            finish(mut e,c,mut s,1,"Malformed response envelope from Codex.")
+            return
+        }
         response(mut e,c,mut s,id.as_u64() ?? 0,field(msg,"result"))
         return
     }
@@ -314,6 +329,10 @@ fn receive(mut e: Engine, c: Config, mut s: Session, line: str) needs { Host } {
     if !id.is_null() {
         if method != "item/tool/call" || e.thread == "" || string(p,"threadId") != e.thread || e.inspect {
             let _ = Posix.send(1,"{\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":\"Unsupported request\"}}\n")
+            return
+        }
+        if e.turn == "" || string(p,"turnId") != e.turn {
+            finish(mut e,c,mut s,1,"Refusing a tool call from a different turn.")
             return
         }
         if e.pending.len() >= 64 { finish(mut e,c,mut s,1,"Too many pending calls."); return }
@@ -373,9 +392,32 @@ fn receive(mut e: Engine, c: Config, mut s: Session, line: str) needs { Host } {
 fn tick(mut e: Engine, c: Config, mut s: Session) needs { Host } {
     if !e.busy { return }
     if Posix.now() >= e.deadline { finish(mut e,c,mut s,124,"Request timed out."); return }
+    if e.reconnect_at != 0 {
+        if Posix.now() >= e.reconnect_at {
+            e.reconnect_at = 0
+            connect(mut e,c,mut s)
+        }
+        return
+    }
     let _ = take_bytes(1,1,mut e.buf)
     let n = take_bytes(1,0,mut e.buf)
-    if n < 0 { finish(mut e,c,mut s,1,"Codex disconnected. Check codex --version and pi-blood status."); return }
+    if n < 0 {
+        // Reconnect only before any tool, steering, or output. A partially
+        // completed action cannot be repeated safely on a fresh thread.
+        if c.auto_retry && !e.inspect && e.retries < 2 && e.calls == 0 && e.pending.is_empty()
+            && e.text == "" && e.final_text == "" && e.steering.is_empty() && !e.steering_sent && !e.steered {
+            Posix.stop(1)
+            e.retries = e.retries+1
+            e.reconnect_at = Posix.now()+e.retries*500
+            e.thread = ""
+            e.turn = ""
+            e.frames = Frames {}
+            emit(mut e,.Retry,"${e.retries}")
+            return
+        }
+        finish(mut e,c,mut s,1,"Codex disconnected. Check codex --version and pi-blood status.")
+        return
+    }
     if n > 0 {
         let lines = feed(mut e.frames,e.buf.view_of()[0..n.to_u64()])
         if e.frames.bad { finish(mut e,c,mut s,1,"Invalid UTF-8 or oversized Codex frame."); return }
@@ -394,6 +436,7 @@ fn tick(mut e: Engine, c: Config, mut s: Session) needs { Host } {
     }
     execute_next(mut e,c,mut s)
     if e.busy && !e.steering_sent && !e.steering.is_empty() && e.turn != "" && !e.job.active && e.pending.is_empty() {
+        if c.all_steering && e.steering.len() > 1 { e.steering = [std.text.join(e.steering,"\n")] }
         let params = "{\"threadId\":${q(e.thread)},\"expectedTurnId\":${q(e.turn)},\"input\":[{\"type\":\"text\",\"text\":${q(e.steering[0])}}]}"
         e.steering_sent = rpc_send("turn/steer",6,params)
     }

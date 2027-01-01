@@ -201,7 +201,11 @@ fn request_models(mut a: App, which: str) needs { Host } {
     launch(mut a,"",true)
 }
 
-fn tree_picker(mut a: App, fork: bool, filter: str, times: bool) {
+struct TreeOptions { fork: bool = false, filter: str = "", times: bool = false }
+fn tree_picker(mut a: App, opts: TreeOptions) {
+    let fork = opts.fork
+    let filter = opts.filter.clone()
+    let times = opts.times
     let choices = Vec.new<Choice>()
     let path = branch(a.session)
     for i in 0..a.session.entries.len() {
@@ -220,7 +224,11 @@ fn tree_picker(mut a: App, fork: bool, filter: str, times: bool) {
     a.u.menu.filter = filter.clone()
     a.u.menu.times = times
 }
-fn resume_picker(mut a: App, named: bool, path: bool, reverse: bool) needs { Host } {
+@derive(Copy) struct SessionOptions { named: bool = false, path: bool = false, reverse: bool = false }
+fn resume_picker(mut a: App, opts: SessionOptions) needs { Host } {
+    let named = opts.named
+    let path = opts.path
+    let reverse = opts.reverse
     let items = Vec.new<Choice>()
     for s in saved_sessions(a.c) {
         if named && s.name == "" { continue }

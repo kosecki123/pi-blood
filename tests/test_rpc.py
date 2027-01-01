@@ -69,6 +69,10 @@ class Rpc(Sandbox):
         self.assertEqual(state["sessionName"],"demo")
         entries=c.call("get_entries")
         self.assertEqual(len(entries["entries"]),6)
+        self.assertEqual(c.call("get_session_stats")["toolResults"],4)
+        tree=c.call("get_tree")
+        self.assertEqual(tree["tree"][0]["entry"]["id"],entries["entries"][0]["id"])
+        self.assertEqual(tree["tree"][0]["children"][0]["entry"]["message"]["role"],"toolResult")
         self.assertEqual(c.call("get_entries",since=entries["leafId"])["entries"],[])
         c.call("get_entries",since="invalid",ok=False)
         orig=entries["entries"][0]["id"]
@@ -114,7 +118,7 @@ class Rpc(Sandbox):
         c.call("set_thinking_level",level="high")
         self.assertIn("high",c.call("get_available_thinking_levels")["levels"])
         self.assertEqual(c.call("get_state")["model"]["id"],"second")
-        self.assertEqual(c.call("cycle_model")["id"],"fixture")
+        self.assertEqual(c.call("cycle_model")["model"]["id"],"fixture")
 
     def test_bash(self):
         c=Client(self,"text","--allow-shell")
@@ -123,6 +127,31 @@ class Rpc(Sandbox):
         c.call("abort_bash")
         self.assertTrue(c.wait("id",id)["data"]["cancelled"])
         c.call("shutdown")
+
+    def test_modes_and_retry(self):
+        c=Client(self,"disconnect")
+        c.call("set_auto_retry",enabled=True)
+        c.call("set_auto_compaction",enabled=False)
+        c.call("set_steering_mode",mode="all")
+        c.call("set_follow_up_mode",mode="all")
+        state=c.call("get_state")
+        self.assertEqual(state["steeringMode"],"all")
+        self.assertEqual(state["followUpMode"],"all")
+        self.assertFalse(state["autoCompactionEnabled"])
+        c.call("prompt",message="wait")
+        c.wait("type","auto_retry_start")
+        c.call("abort_retry")
+        self.assertTrue(c.wait("type","agent_settled")["aborted"])
+        self.assertEqual(sum(r.get("method")=="turn/start" for r in self.rows()),1)
+
+    def test_disconnect_after_tool_never_retries(self):
+        c=Client(self,"tool-drop","--allow-shell")
+        c.call("set_auto_retry",enabled=True)
+        c.call("prompt",message="do")
+        c.wait("type","agent_settled")
+        self.assertNotIn("auto_retry_start",[r["type"] for r in c.events])
+        self.assertEqual((self.cwd/"once.txt").read_text(),"once\n")
+        self.assertEqual(sum(r.get("method")=="turn/start" for r in self.rows()),1)
 
     def test_bad_input(self):
         p=self.call("--mode","rpc",piped='bad\n{"id":"x","type":"get_state"}')

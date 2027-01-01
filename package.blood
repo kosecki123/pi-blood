@@ -3,6 +3,7 @@ Package {
     entry: "piblood.main",
     ffi: Ffi {
         symbols: ["pb_*"],
-        common: Link { c_sources: ["native/host.c"] },
+        common: Link { c_sources: ["native/host.c", "native/thumbnail.c"] },
+        macos: Link { frameworks: ["CoreFoundation", "CoreGraphics", "ImageIO"] },
     },
 }

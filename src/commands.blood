@@ -75,6 +75,10 @@ Ctrl+Up/Down  Previous / next prompt
 Resume        Ctrl+R rename · Ctrl+D archive · Ctrl+P paths · Ctrl+S sort
 Tree          Ctrl+U users · Ctrl+T tools · Shift+L label · Shift+T timestamps
 Model cycle   Space toggle · Alt+Up/Down reorder · Ctrl+S save"#
+    for key in c.custom.keys_view() {
+        let target = c.custom.get(key) ?? ""
+        s.push("\n$key → $target")
+    }
     if c.prefs.bindings.len() > 0 { s.push("\nCustom mappings: ${std.json.encode(c.prefs.bindings)}") }
     s
 }
@@ -114,13 +118,13 @@ fn command(mut a: App, value: str) needs { Host } {
         },
         "/resume" => {
             if !a.c.save { notify(mut a,"Persistence disabled"); return }
-            if arg == "" { resume_picker(mut a,false,false,false); return }
+            if arg == "" { resume_picker(mut a,SessionOptions {}); return }
             let s = resume(a.c,arg)
             let .Some(found) = s else { notify(mut a,"No unique session matches $arg"); return }
             switch_session(mut a,found)
         },
         "/tree" | "/fork" => {
-            if arg == "" { tree_picker(mut a,op == "/fork","",false) }
+            if arg == "" { tree_picker(mut a,TreeOptions { fork: op == "/fork" }) }
             else { navigate(mut a,arg,op == "/fork") }
         },
         "/compact" => {

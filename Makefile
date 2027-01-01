@@ -1,6 +1,6 @@
 BLOOD ?= .local/blood
 PREFIX ?= $(HOME)/.local
-.PHONY: all bootstrap build dev check test live install
+.PHONY: all bootstrap build dev check test live install terminal-test
 all: build
 
 bootstrap:
@@ -19,10 +19,16 @@ dev: $(BLOOD)
 
 check: $(BLOOD)
 	$(BLOOD) check
+	$(BLOOD) lint
+	$(CC) -Wall -Wextra -Wpedantic -fsyntax-only native/host.c native/thumbnail.c
 
 test: dev
 	$(BLOOD) test
 	python3 -m unittest discover -v -s tests
+
+terminal-test: build
+	python3 scripts/screens.py
+	python3 scripts/tmux_check.py
 
 live: build
 	python3 tests/live.py

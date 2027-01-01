@@ -68,7 +68,7 @@ fn import_pi(c: Config, data: str) -> Option<Session> needs { Host } {
             if (role == "user" || role == "assistant") && content != "" { note(mut s,role,content) }
             if role == "toolResult" {
                 let call = string(msg,"toolCallId")
-                append(mut s,"tool",content,string(msg,"toolName"),call,arguments.get(call) ?? "{}",flag(msg,"isError"))
+                append(mut s,"tool",content,Call { name:string(msg,"toolName"),id:call.clone(),args:arguments.get(call) ?? "{}" },flag(msg,"isError"))
             }
         }
         links.insert(id,s.meta.leaf.clone())
@@ -141,10 +141,29 @@ fn preview(mut a: App, data: str, label: str) needs { Host } {
     let comma = data.find(",") ?? data.len()
     let b64 = tail(data,comma+1)
     let fmt = cut(data,11,comma-7)
-    if env("TERM_PROGRAM") == "iTerm.app" && b64.len() <= 2097152 {
-        write_out("\x1b[2;1H\x1b]1337;File=inline=1;width=22;height=5;preserveAspectRatio=1:$b64\x07")
+    let bytes = std.enc.base64_decode_vec(b64,.Standard) ?? []
+    let pixels = Vec.filled<u8>(6400,0)
+    let size = Posix.thumbnail(bytes.view_of(),mut pixels.items.slice_mut(0,6400)).to_u64()
+    let width = size/100
+    let height = size%100
+    let description = "$label · $fmt · ${bytes.len()} bytes"
+    if width == 0 || height == 0 || a.u.screen.cols < width+6 {
+        report(mut a,"Image attached","$description · preview unavailable")
+        return
     }
-    report(mut a,"Image attached","$label · $fmt · about ${b64.len()*3/4096} KiB")
+    let raster = ""
+    for j in 0..(height+1)/2 {
+        if j > 0 { raster.push("\n") }
+        let rgb = Vec.new<u8>()
+        for x in 0..width {
+            for dy in 0..2 {
+                let px = ((std.num.min(j*2+dy,height-1))*width+x)*4
+                for k in 0..3 { rgb.push(pixels[px+k]) }
+            }
+        }
+        raster.push(std.enc.hex_str(rgb.view_of()))
+    }
+    add_block(mut a.u,"pixels",raster,"Image attached · $description",false)
 }
 fn clipboard(mut a: App) needs { Host } {
     if busy(a) { notify(mut a,"Paste attachments between turns"); return }
@@ -168,8 +187,8 @@ fn clipboard(mut a: App) needs { Host } {
 fn review_share(mut a: App) needs { Host } {
     let data = transcript(a.session,false)
     if data == "" { notify(mut a,"Nothing to share"); return }
-    if data.len() > 100000 { notify(mut a,"Too large to review. Export locally instead."); return }
-    report(mut a,"Review · anyone with the GitHub gist link can read this",data)
+    if data.len() > 100000 || data.split("\n").len() > 2000 { notify(mut a,"Too large to review. Export locally instead."); return }
+    report(mut a,"Review with PgUp/PgDn · anyone with the GitHub gist link can read this",data)
     ask(mut a,"share",data,"Upload this transcript to an unlisted GitHub gist")
 }
 fn upload_reviewed(mut a: App, data: str) needs { Host } {

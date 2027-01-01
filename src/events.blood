@@ -64,6 +64,11 @@ fn project_event(mut st: Stream, ev: Event, c: Config, code: u8) needs { Host } 
             st.messages.push(msg)
         },
         .Model => st.model = ev.text.clone(),
+        .Retry => {
+            let attempt = std.num.parse_u64(ev.text) ?? 1
+            line("{\"type\":\"auto_retry_start\",\"attempt\":$attempt,\"maxAttempts\":2,\"delayMs\":${attempt*500},\"errorMessage\":\"Codex disconnected\"}")
+        },
+        .Retried => line("{\"type\":\"auto_retry_end\",\"success\":${!ev.failed},\"attempt\":${ev.text}}"),
         .Usage => {
             let last = field(parse(ev.text),"last")
             st.usage = "{\"input\":${number(last,"inputTokens")},\"output\":${number(last,"outputTokens")},\"cacheRead\":${number(last,"cachedInputTokens")},\"totalTokens\":${number(last,"totalTokens")}}"

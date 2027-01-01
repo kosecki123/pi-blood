@@ -4,7 +4,7 @@ Build a coding agent that can fix a failing test from the command line, then giv
 
 **Account scope** — Use only the [Codex sign-in through ChatGPT](https://github.com/earendil-works/pi/blob/908099a644af9602a1f1bf1e92b4cd6d31f91af6/packages/coding-agent/docs/subscriptions.md#chatgpt-plan) that Pi calls `openai-codex`. Both interfaces share one login and use only models available through that subscription. Exclude API keys, alternate providers and automatic billing fallbacks. Scripted models are offline test fixtures only.
 
-**Headless gate passed.** The [validation log](docs/validation.md) records the release checks. Use the same engine and session files for the TUI.
+**Pi Blood 0.1.0 is installed.** All 35 items have release checks or evaluation notes. The [validation log](docs/validation.md) records the headless and interactive checks. The [compatibility matrix](docs/compatibility.md) describes the supported Pi workflows and intentional differences.
 
 | Milestone | What the user can do | Exit check |
 | --- | --- | --- |
@@ -57,20 +57,20 @@ Build a coding agent that can fix a failing test from the command line, then giv
 - [x] **T08 — Complete prompts and commands.** Implement slash-command search, @ file search, Tab path completion and keyboard selection. Test spaces, Unicode paths, deep folders, no matches and cancellation without losing the draft.
 - [x] **T09 — Control models and preferences.** Connect /login and /logout to H04. Limit /model to subscription-accessible Codex models and /thinking to supported levels. Expose preferences through /settings. Support Ctrl+L and Shift+Tab. Verify a model or reasoning-level change affects the next request, persists as configured and never puts credentials in history.
 - [x] **T10 — Navigate sessions.** Implement /new, /resume, /name, /session, /tree, /fork, /clone and /compact. Branch from an older message, restart and verify both branches remain independently navigable.
-- [ ] **T11 — Complete the daily workflow.** Run a command with ! and include its output in context. Repeat with !! and verify the next model request excludes it. Apply the shell policy to both. Test a full session with file selection, a fix, steering, a reasoning-level change and a resumed branch.
+- [x] **T11 — Complete the daily workflow.** Run a command with ! and include its output in context. Repeat with !! and verify the next model request excludes it. Apply the shell policy to both. Test a full session with file selection, a fix, steering, a reasoning-level change and a resumed branch.
 
 ## T3 · Full TUI
 
-- [ ] **T12 — Finish terminal interactions.** Add focus management, overlays, mouse scrolling, selection, configurable shortcuts, /hotkeys, themes and accessible low-color output. Test keyboard-only operation, IME composition and terminals missing enhanced key support.
-- [ ] **T13 — Support images and clipboard workflows.** Handle paste, drag-and-drop, inline previews and /copy. Check model and terminal capabilities separately. Show a useful fallback when images or clipboard access are unavailable.
+- [x] **T12 — Finish terminal interactions.** Add focus management, overlays, mouse scrolling, selection, configurable shortcuts, /hotkeys, themes and accessible low-color output. Test keyboard-only operation, IME composition and terminals missing enhanced key support.
+- [x] **T13 — Support images and clipboard workflows.** Handle paste, drag-and-drop, inline previews and /copy. Check model and terminal capabilities separately. Show a useful fallback when images or clipboard access are unavailable.
 - [x] **T14 — Finish session utilities.** Add local HTML and JSONL export, inspectable diagnostics and a reviewed sharing flow. Test sharing against a mock destination. Show what will leave the machine and require explicit confirmation before upload.
-- [ ] **T15 — Audit upstream parity.** Inventory the pinned usage guide, slash commands and keybindings. Map each built-in interaction within the account scope to a test, including less common commands and dialogs. Implement missing native interactions. Track features that depend on optional external services or extensions separately and label unsupported cases in the UI.
-- [ ] **T16 — Release the full TUI.** Run the H16 suite plus pseudo-terminal replays and manual checks in two terminal emulators. Exercise fullscreen and regular modes, long transcripts, rapid resize, cancellation, offline failure and terminal recovery. Publish the tested compatibility matrix with the local release notes. Close only when every in-scope built-in TUI workflow has a passing check or a documented, agreed exception.
+- [x] **T15 — Audit upstream parity.** Inventory the pinned usage guide, slash commands and keybindings. Map each built-in interaction within the account scope to a test, including less common commands and dialogs. Implement missing native interactions. Track features that depend on optional external services or extensions separately and label unsupported cases in the UI.
+- [x] **T16 — Release the full TUI.** Run the H16 suite plus pseudo-terminal replays and manual checks in two terminal emulators. Exercise fullscreen and regular modes, long transcripts, rapid resize, cancellation, offline failure and terminal recovery. Publish the tested compatibility matrix with the local release notes. Close only when every in-scope built-in TUI workflow has a passing check or a documented, agreed exception.
 
 ## Follow-ups outside the two releases
 
 - [x] **F01** — Implement Pi’s bidirectional RPC mode and test a client driving a complete session.
-- [ ] **F02** — Evaluate extensions, MCP, skills and package compatibility separately. Decide how to handle TypeScript plugins without making Node a requirement for the Blood binary.
+- [x] **F02** — Evaluate extensions, MCP, skills and package compatibility separately. Decide how to handle TypeScript plugins without making Node a requirement for the Blood binary.
 - [x] **F03** — Evaluate importing existing Pi sessions using copies and a read-only compatibility test before touching original data.
 
 ## Reference baseline

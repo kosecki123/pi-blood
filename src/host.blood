@@ -6,10 +6,12 @@ extern service Posix {
     fn nonce() -> u64 = "pb_nonce"
     fn lock(path: [u8]) -> i32 = "pb_lock"
     fn unlock(fd: i32) = "pb_unlock"
+    fn thumbnail(source: [u8], mut pixels: [u8]) -> i32 = "pb_thumbnail"
     fn init() = "pb_init"
     fn now() -> u64 = "pb_now"
     fn signal() -> i32 = "pb_signal"
     fn tty() -> i32 = "pb_tty"
+    fn stdout_tty() -> i32 = "pb_isout"
     fn stdin_tty() -> i32 = "pb_isin"
     fn size(which: i32) -> i32 = "pb_size"
     fn term(enabled: i32) -> i32 = "pb_term"
@@ -37,10 +39,11 @@ fn env(name: str) -> str needs { std.sys.Env } {
 }
 
 fn write_out(s: str) needs { std.sys.Stdio } {
-    let _ = try std.sys.Stdio.write_out(s)
+    let result = try std.sys.Stdio.write_out(s)
+    if result.is_err() { std.sys.Stdio.eprintln("Cannot write to stdout") }
 }
 
-fn err(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+fn err(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(printable(s)) }
 
 fn spawn(slot: i32, args: Vec<str>, mode: i32) -> i32 needs { Posix } {
     for a in args { if a.contains("\0") { return -1 } }

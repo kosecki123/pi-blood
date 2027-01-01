@@ -26,7 +26,7 @@ fn state_data(a: App) -> str {
     let n = a.e.steering.len()+a.u.follow.len()
     let model = if a.c.prefs.model == "" { a.e.model.clone() } else { a.c.prefs.model.clone() }
     let selection = if model == "" { "" } else { "\"model\":{\"provider\":\"openai-codex\",\"id\":${q(model)} }," }
-    "{$selection\"isStreaming\":${a.e.busy},\"isCompacting\":false,\"sessionId\":${q(h.id)},\"sessionName\":${q(h.name)},\"sessionFile\":$file,\"messageCount\":${branch(a.session).len()},\"pendingMessageCount\":$n,\"thinkingLevel\":${q(a.c.prefs.effort)},\"tokens\":{\"total\":${h.tokens}},\"autoCompactionEnabled\":true,\"followUpMode\":\"one-at-a-time\",\"steeringMode\":\"one-at-a-time\"}"
+    "{$selection\"isStreaming\":${a.e.busy},\"isCompacting\":false,\"sessionId\":${q(h.id)},\"sessionName\":${q(h.name)},\"sessionFile\":$file,\"messageCount\":${branch(a.session).len()},\"pendingMessageCount\":$n,\"thinkingLevel\":${q(a.c.prefs.effort)},\"tokens\":{\"total\":${h.tokens}},\"autoCompactionEnabled\":${a.c.auto_compact},\"autoRetryEnabled\":${a.c.auto_retry},\"followUpMode\":${q(queue_mode(a.c.all_follow))},\"steeringMode\":${q(queue_mode(a.c.all_steering))}}"
 }
 fn wire_message(ent: Entry) -> str {
     let content = if ent.role == "user" { q(ent.text) } else { content_text(ent.text) }
@@ -92,6 +92,7 @@ fn rpc_models(mut a: App, req: std.json.Value) -> Outcome needs { Host } {
         } else { i = (i+1)%n }
         a.c.prefs.model = a.e.models[i].id.clone()
         if !a.e.models[i].efforts.contains(a.c.prefs.effort) { a.c.prefs.effort = "" }
+        if key == "cycle_model" { return good("{\"model\":${wire_model(a.e.models[i])},\"thinkingLevel\":${q(a.c.prefs.effort)},\"isScoped\":false}") }
         return good(wire_model(a.e.models[i]))
     }
     let levels = a.e.models[i].efforts.clone()
@@ -141,7 +142,26 @@ fn rpc_prompt(mut a: App, mut proto: Protocol, req: std.json.Value) -> Outcome n
 fn rpc_action(mut a: App, mut proto: Protocol, req: std.json.Value) -> Outcome needs { Host } {
     let key = string(req,"type")
     match key {
-        "get_state" | "get_session_stats" => return good(state_data(a)),
+        "get_state" => return good(state_data(a)),
+        "get_session_stats" => return good(rpc_stats(a)),
+        "get_tree" => return good(wire_tree(a.session)),
+        "set_auto_compaction" | "set_auto_retry" => {
+            if !field(req,"enabled").is_bool() { return bad("Expected enabled boolean.") }
+            if key == "set_auto_compaction" { a.c.auto_compact = flag(req,"enabled") }
+            else { a.c.auto_retry = flag(req,"enabled") }
+            return good("{}")
+        },
+        "abort_retry" => {
+            if a.e.reconnect_at != 0 { cancel(mut a.e,a.c,mut a.session) }
+            return good("{}")
+        },
+        "set_steering_mode" | "set_follow_up_mode" => {
+            let mode = string(req,"mode")
+            if mode != "all" && mode != "one-at-a-time" { return bad("Choose all or one-at-a-time.") }
+            if key == "set_steering_mode" { a.c.all_steering = mode == "all" }
+            else { a.c.all_follow = mode == "all" }
+            return good("{}")
+        },
         "get_messages" | "get_fork_messages" | "get_entries" => return rpc_transcript(a.session,req),
         "get_last_assistant_text" => {
             let last = last_answer(a.session)
@@ -230,7 +250,7 @@ fn rpc_tick(mut a: App, mut proto: Protocol) needs { Host } {
         if !a.u.busy_job.active {
             let j = a.u.busy_job.clone()
             let result = job_result(j)
-            append(mut a.session,"tool",result.text,"bash",new_id(),"{\"command\":${q(j.command)}}",!result.ok)
+            append(mut a.session,"tool",result.text,Call {name:"bash",id:new_id(),args:"{\"command\":${q(j.command)}}" },!result.ok)
             if !remember(a.c,mut a.session) { reply(proto.shell,false,"Session write failed.") }
             else { reply(proto.shell,true,"{\"output\":${q(result.text)},\"exitCode\":${j.code},\"cancelled\":${j.code == 130},\"truncated\":${j.truncated}}") }
             proto.shell = .Null
@@ -249,6 +269,7 @@ fn rpc_tick(mut a: App, mut proto: Protocol) needs { Host } {
             proto.stream = Stream {}
             launch(mut a,prompt,false)
         } else if !a.u.follow.is_empty() {
+            if a.c.all_follow && a.u.follow.len() > 1 { a.u.follow = [std.text.join(a.u.follow,"\n")] }
             let prompt = a.u.follow.remove(0) ?? ""
             proto.stream = Stream {}
             launch(mut a,prompt,false)
@@ -282,3 +303,56 @@ fn rpc_mode(move c: Config, move s: Session) -> u8 needs { Host } {
     }
     0
 }
+@derive(Copy) struct TreeStep { index: u64 = 0, close: bool = false, comma: bool = false }
+
+// Iterative encoding also handles very long conversations without using the
+// native stack for each message.
+fn wire_tree(s: Session) -> str {
+    let children = Map.new<str,Vec<u64>>()
+    for i in 0..s.entries.len() {
+        let parent = s.entries[i].parent.clone()
+        let group = children.remove(parent) ?? []
+        group.push(i)
+        children.insert(parent,group)
+    }
+    let stack = Vec.new<TreeStep>()
+    let roots = children.remove("") ?? []
+    for j in 0..roots.len() {
+        let i = roots.len()-1-j
+        stack.push(TreeStep {index:roots[i],comma:i>0})
+    }
+    let data = "{\"tree\":["
+    loop {
+        if stack.is_empty() { break }
+        let step = stack.pop() ?? TreeStep {}
+        if step.close { data.push("]}"); continue }
+        if step.comma { data.push(",") }
+        let ent = s.entries[step.index].clone()
+        data.push("{\"entry\":${wire_entry(ent)},\"children\":[")
+        stack.push(TreeStep {close:true})
+        let group = children.remove(ent.id) ?? []
+        for j in 0..group.len() {
+            let i = group.len()-1-j
+            stack.push(TreeStep {index:group[i],comma:i>0})
+        }
+    }
+    data.push("],\"leafId\":${q(s.meta.leaf)}}")
+    data
+}
+fn rpc_stats(a: App) -> str {
+    let users: u64 = 0
+    let assistants: u64 = 0
+    let tools: u64 = 0
+    for ent in a.session.entries {
+        match ent.role {
+            "user" => users = users+1,
+            "assistant" => assistants = assistants+1,
+            "tool" => tools = tools+1,
+            _ => {},
+        }
+    }
+    let details = state_data(a)
+    let pct = if a.e.window == 0 { 0 } else { std.num.min(a.e.used,1000000000)*100/a.e.window }
+    "${head(details,details.len()-1)},\"userMessages\":$users,\"assistantMessages\":$assistants,\"toolCalls\":$tools,\"toolResults\":$tools,\"totalMessages\":${a.session.entries.len()},\"contextUsage\":{\"tokens\":${a.e.used},\"contextWindow\":${a.e.window},\"percent\":$pct}}"
+}
+fn queue_mode(all: bool) -> str { if all { "all" } else { "one-at-a-time" } }

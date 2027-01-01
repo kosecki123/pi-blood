@@ -64,17 +64,17 @@ fn remember(c: Config, mut s: Session) -> bool needs { Host } {
     true
 }
 
-fn append(mut s: Session, role: str, text: str, tool: str, call: str, args: str, failed: bool) needs { Host } {
+fn append(mut s: Session, role: str, text: str, details: Call, failed: bool) needs { Host } {
     let id = new_id()
     s.entries.push(Entry {id:id.clone(), parent:s.meta.leaf.clone(), role:role.clone(),
-        text:text.clone(), tool:tool.clone(), call:call.clone(), args:args.clone(),
+        text:text.clone(), tool:details.name.clone(), call:details.id.clone(), args:details.args.clone(),
         time: std.time.wall_ns()/1000000, failed})
     s.meta.leaf = id
     if role == "user" && s.meta.name == "" { s.meta.name = head(text.replace("\n"," "),64) }
 }
 
 fn note(mut s: Session, role: str, text: str) needs { Host } {
-    append(mut s,role,text,"","","",false)
+    append(mut s,role,text,Call {},false)
 }
 
 // Parent links always point backward. Walk only the selected branch.
